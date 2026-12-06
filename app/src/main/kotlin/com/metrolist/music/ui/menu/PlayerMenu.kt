@@ -401,6 +401,32 @@ fun PlayerMenu(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
+                            text = stringResource(R.string.share),
+                            onClick = {
+                                onDismiss()
+                                // A plain YouTube Music link: it opens straight in Metrolist on the
+                                // other person's phone (and in YouTube Music / a browser otherwise).
+                                val sendIntent =
+                                    Intent().apply {
+                                        action = Intent.ACTION_SEND
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "https://music.youtube.com/watch?v=${mediaMetadata.id}",
+                                        )
+                                    }
+                                context.startActivity(Intent.createChooser(sendIntent, null))
+                            },
+                        ),
+                        NewAction(
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.share),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(32.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
                             text = stringResource(R.string.share_to_instagram_story),
                             onClick = { showShareStoryDialog = true },
                         ),

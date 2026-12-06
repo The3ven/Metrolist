@@ -41,6 +41,7 @@ import com.metrolist.music.constants.AudioOffload
 import com.metrolist.music.constants.AudioTrackPlaybackParamsKey
 import com.metrolist.music.constants.AudioQuality
 import com.metrolist.music.constants.AudioQualityKey
+import com.metrolist.music.constants.CanvasVideoKey
 import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.constants.CrossfadeDurationKey
 import com.metrolist.music.constants.CrossfadeEnabledKey
@@ -122,6 +123,10 @@ fun PlayerSettings(
     val (skipSilenceInstant, onSkipSilenceInstantChange) = rememberPreference(
         SkipSilenceInstantKey,
         defaultValue = false
+    )
+    val (canvasVideo, onCanvasVideoChange) = rememberPreference(
+        CanvasVideoKey,
+        defaultValue = true
     )
     val (audioNormalization, onAudioNormalizationChange) = rememberPreference(
         AudioNormalizationKey,
@@ -393,6 +398,27 @@ fun PlayerSettings(
                         )
                     },
                     onClick = { onSkipSilenceChange(!skipSilence) }
+                ))
+                add(Material3SettingsItem(
+                    icon = painterResource(R.drawable.play),
+                    title = { Text(stringResource(R.string.canvas_video)) },
+                    description = { Text(stringResource(R.string.canvas_video_desc)) },
+                    trailingContent = {
+                        Switch(
+                            checked = canvasVideo,
+                            onCheckedChange = onCanvasVideoChange,
+                            thumbContent = {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (canvasVideo) R.drawable.check else R.drawable.close
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(SwitchDefaults.IconSize)
+                                )
+                            }
+                        )
+                    },
+                    onClick = { onCanvasVideoChange(!canvasVideo) }
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.skip_next),

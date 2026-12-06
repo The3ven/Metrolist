@@ -1050,4 +1050,6 @@
     <string name="stream_source_web_creator_desc">Creator web client.</string>
     <string name="top_result">Top result</string>
     <string name="other">Other</string>
+    <string name="canvas_video">Canvas videos</string>
+    <string name="canvas_video_desc">Loop the song\'s music video in place of the now-playing artwork when one is available. Uses extra data.</string>
 </resources>

@@ -6,8 +6,11 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import com.metrolist.music.constants.EnableMiniPlayerDisplayKey
 import com.metrolist.music.constants.MiniPlayerDisplayHostKey
+import com.metrolist.music.db.entities.LyricsEntity
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toggleRepeatMode
+import com.metrolist.music.lyrics.LyricsEntry
+import com.metrolist.music.lyrics.LyricsUtils
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
@@ -21,10 +24,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -34,6 +39,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import timber.log.Timber
 import java.net.InetAddress
+import java.text.Normalizer
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.log10
@@ -82,6 +88,13 @@ class DisplayBridge @Inject constructor(
         val m: Int? = null,
     )
 
+    /** Current lyric line for the display; sent only when the line changes. */
+    @Serializable
+    private data class LyricPayload(
+        val t: String = "ly",
+        val l: String,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val httpClient = OkHttpClient()
@@ -103,12 +116,14 @@ class DisplayBridge @Inject constructor(
     private var stateJob: Job? = null
     private var heartbeatJob: Job? = null
     private var volumeJob: Job? = null
+    private var lyricsJob: Job? = null
     private var reconnectJob: Job? = null
     private var discoveryWatchdogJob: Job? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     @Volatile private var resolving = false
     @Volatile private var resolveStartedAtMs = 0L
     @Volatile private var connected = false
+    @Volatile private var lastLyricLine = ""
 
     fun start() {
         if (observeJob != null) return
@@ -142,6 +157,7 @@ class DisplayBridge @Inject constructor(
         stateJob?.cancel()
         heartbeatJob?.cancel()
         volumeJob?.cancel()
+        lyricsJob?.cancel()
         if (conn == null) {
             releaseVisualizer()
             return
@@ -164,6 +180,31 @@ class DisplayBridge @Inject constructor(
         // Mirror local volume changes to the display.
         volumeJob = scope.launch {
             conn.service.playerVolume.collect { pushVolume(currentVolumePct()) }
+        }
+        // Stream the current lyric line to the display. Lyrics are re-parsed per song
+        // and the active line is looked up from the live player position.
+        lyricsJob = scope.launch {
+            conn.currentLyrics.collectLatest { entity ->
+                val entries = entity?.lyrics
+                    ?.takeIf { it.isNotBlank() && it != LyricsEntity.LYRICS_NOT_FOUND }
+                    ?.let { runCatching { LyricsUtils.parseLyrics(it) }.getOrDefault(emptyList()) }
+                    ?.filterNot { it.isBackground }
+                    ?.sorted()
+                    ?: emptyList()
+                var lastSent: String? = null
+                while (isActive) {
+                    val position = withContext(Dispatchers.Main.immediate) {
+                        runCatching { conn.player.currentPosition }.getOrDefault(0L)
+                    }
+                    val line = currentLyricLine(entries, position)
+                    if (line != lastSent) {
+                        lastSent = line
+                        lastLyricLine = line
+                        pushLyric(line)
+                    }
+                    delay(LYRIC_POLL_MS)
+                }
+            }
         }
     }
 
@@ -207,12 +248,17 @@ class DisplayBridge @Inject constructor(
                 scope.launch {
                     ensureVisualizer()
                     pushNowPlaying()
+                    // A freshly (re)connected display starts blank: resync the current lyric.
+                    pushLyric(lastLyricLine)
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val msg = runCatching { json.decodeFromString(CmdMsg.serializer(), text) }.getOrNull() ?: return
-                val action = msg.t ?: return
+                // Display commands use {"a":"<action>"}; "/cmd" and the physical
+                // buttons wrap it as {"t":"cmd","a":"<action>"}. Prefer "a", and
+                // fall back to "t" only for legacy senders that put the action there.
+                val action = msg.a ?: msg.t?.takeIf { it != "cmd" } ?: return
                 scope.launch(Dispatchers.Main) { applyCommand(action, msg.po, msg.m) }
             }
 
@@ -316,36 +362,46 @@ class DisplayBridge @Inject constructor(
 
     // --- outbound payloads ------------------------------------------------------
 
-    private fun pushNowPlaying() {
+    private suspend fun pushNowPlaying() {
         val ws = webSocket ?: return
         val conn = connection ?: return
-        val meta = conn.mediaMetadata.value ?: return
 
-        val artists = meta.artists.joinToString(", ") { it.name }
-        val duration = if (meta.duration > 0) meta.duration.toLong() * 1000 else 0L
-        val position = runCatching { conn.player.currentPosition }.getOrDefault(0L)
-        val playing = conn.isPlaying.value
-        val liked = conn.currentSong.value?.song?.liked ?: false
-        val shuffle = runCatching { conn.player.shuffleModeEnabled }.getOrDefault(false)
-        val repeat = runCatching { conn.player.repeatMode }.getOrDefault(0)
-        val next = runCatching { nextTrackTitle() }.getOrNull()
+        // ExoPlayer state (position, shuffle, repeat, timeline, audio session) must be
+        // read from the application thread. Reading it from the IO dispatcher returns
+        // zeroed/stale values, which made the display's position reset every few seconds.
+        val payload = withContext(Dispatchers.Main.immediate) {
+            val meta = conn.mediaMetadata.value ?: return@withContext null
 
-        val payload = NpPayload(
-            id = meta.id,
-            ti = meta.title,
-            ar = artists,
-            al = meta.album?.title,
-            du = duration,
-            po = position,
-            pl = playing,
-            fa = liked,
-            vo = currentVolumePct(),
-            sh = shuffle,
-            rp = repeat,
-            nx = next,
-            sl = sleepRemainingSecs(conn),
-            th = meta.thumbnailUrl,
-        )
+            val artists = meta.artists.joinToString(", ") { it.name }
+            // Streamed songs carry their duration in the media metadata; downloaded/local
+            // songs only know it from the database, so fall back to the song entity.
+            val dbDurationMs = conn.currentSong.value?.song?.duration
+                ?.takeIf { it > 0 }?.toLong()?.times(1000L)
+            val duration = if (meta.duration > 0) meta.duration.toLong() * 1000 else dbDurationMs ?: 0L
+            val position = runCatching { conn.player.currentPosition }.getOrDefault(0L)
+            val playing = conn.isPlaying.value
+            val liked = conn.currentSong.value?.song?.liked ?: false
+            val shuffle = runCatching { conn.player.shuffleModeEnabled }.getOrDefault(false)
+            val repeat = runCatching { conn.player.repeatMode }.getOrDefault(0)
+            val next = runCatching { nextTrackTitle() }.getOrNull()
+
+            NpPayload(
+                id = meta.id,
+                ti = meta.title,
+                ar = artists,
+                al = meta.album?.title,
+                du = duration,
+                po = position,
+                pl = playing,
+                fa = liked,
+                vo = currentVolumePct(),
+                sh = shuffle,
+                rp = repeat,
+                nx = next,
+                sl = sleepRemainingSecs(conn),
+                th = meta.thumbnailUrl,
+            )
+        } ?: return
         runCatching { ws.send(json.encodeToString(NpPayload.serializer(), payload)) }
             .onFailure { Timber.tag(TAG).w(it, "send failed") }
     }
@@ -376,6 +432,56 @@ class DisplayBridge @Inject constructor(
         runCatching { ws.send(sb.toString()) }
     }
 
+    private fun pushLyric(line: String) {
+        val ws = webSocket ?: return
+        runCatching { ws.send(json.encodeToString(LyricPayload.serializer(), LyricPayload(l = line))) }
+    }
+
+    /** @return The display-safe lyric line active at [positionMs], or "" when there is none. */
+    private fun currentLyricLine(entries: List<LyricsEntry>, positionMs: Long): String {
+        var current: LyricsEntry? = null
+        for (entry in entries) {
+            if (entry.time > positionMs) break
+            current = entry
+        }
+        return sanitizeLcdText(current?.text.orEmpty())
+    }
+
+    /**
+     * Reduces a lyric line to printable ASCII for the 20x4 character LCD. Accented
+     * Latin letters are folded to their base letter and typographic punctuation is
+     * mapped to ASCII; other scripts cannot be rendered by the panel, so lines that
+     * are not Latin text come back empty and are simply not shown.
+     */
+    private fun sanitizeLcdText(text: String): String {
+        val base = Normalizer.normalize(text, Normalizer.Form.NFD)
+            .replace(MARKS_REGEX, "")
+            .replace("ø", "o").replace("Ø", "O")
+            .replace("æ", "a").replace("Æ", "A")
+            .replace("ß", "ss").replace("đ", "d").replace("Đ", "D")
+            .replace("ł", "l").replace("Ł", "L")
+        val sb = StringBuilder(base.length)
+        for (ch in base) {
+            sb.append(
+                when {
+                    ch.isWhitespace() -> " "
+                    ch == '’' || ch == '‘' || ch == '‚' || ch == '‛' -> "'"
+                    ch == '“' || ch == '”' || ch == '„' || ch == '‟' -> "\""
+                    ch == '–' || ch == '—' || ch == '―' -> "-"
+                    ch == '…' -> "..."
+                    ch == '•' || ch == '·' -> "*"
+                    ch == '©' -> "(c)"
+                    ch == '¡' || ch == '¿' -> ""
+                    ch.code in 32..126 -> ch.toString()
+                    else -> ""
+                },
+            )
+        }
+        val line = sb.toString().replace(WHITESPACE_REGEX, " ").trim()
+        val letters = line.count { it.code in 65..90 || it.code in 97..122 }
+        return if (letters >= MIN_LCD_LETTERS) line else ""
+    }
+
     private fun pushVolume(pct: Int) {
         val ws = webSocket ?: return
         runCatching { ws.send("{\"t\":\"vol\",\"vo\":$pct}") }
@@ -391,7 +497,7 @@ class DisplayBridge @Inject constructor(
 
     // --- command handling -------------------------------------------------------
 
-    private fun applyCommand(action: String, po: Long?, m: Int?) {
+    private suspend fun applyCommand(action: String, po: Long?, m: Int?) {
         val conn = connection ?: return
         when (action) {
             "playpause" -> if (conn.isPlaying.value) conn.pause() else conn.play()
@@ -445,30 +551,34 @@ class DisplayBridge @Inject constructor(
         return ((triggerTime - System.currentTimeMillis()) / 1000).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
-    private fun ensureVisualizer() {
+    private suspend fun ensureVisualizer() {
         val conn = connection ?: return
-        val session = runCatching { conn.player.audioSessionId }.getOrDefault(0)
-        if (session == 0) return
-        if (viz != null && session == vizSession) return
-        releaseVisualizer()
-        runCatching {
-            val visualizer = Visualizer(session).apply {
-                captureSize = Visualizer.getCaptureSizeRange()[0]
-                setDataCaptureListener(
-                    object : Visualizer.OnDataCaptureListener {
-                        override fun onWaveFormDataCapture(v: Visualizer, waveform: ByteArray, rate: Int) {}
-                        override fun onFftDataCapture(v: Visualizer, fft: ByteArray, rate: Int) {
-                            pushViz(fft)
-                        }
-                    },
-                    minOf(Visualizer.getMaxCaptureRate(), VIZ_MAX_RATE), false, true,
-                )
-                enabled = true
-            }
-            viz = visualizer
-            vizSession = session
-            Timber.tag(TAG).i("Visualizer attached on session %d", session)
-        }.onFailure { Timber.tag(TAG).w(it, "Visualizer unavailable (mic permission?)") }
+        // audioSessionId is player state -> read it (and attach the Visualizer) on the
+        // application thread; from the IO dispatcher it reads as 0 and never attaches.
+        withContext(Dispatchers.Main.immediate) {
+            val session = runCatching { conn.player.audioSessionId }.getOrDefault(0)
+            if (session == 0) return@withContext
+            if (viz != null && session == vizSession) return@withContext
+            releaseVisualizer()
+            runCatching {
+                val visualizer = Visualizer(session).apply {
+                    captureSize = Visualizer.getCaptureSizeRange()[0]
+                    setDataCaptureListener(
+                        object : Visualizer.OnDataCaptureListener {
+                            override fun onWaveFormDataCapture(v: Visualizer, waveform: ByteArray, rate: Int) {}
+                            override fun onFftDataCapture(v: Visualizer, fft: ByteArray, rate: Int) {
+                                pushViz(fft)
+                            }
+                        },
+                        minOf(Visualizer.getMaxCaptureRate(), VIZ_MAX_RATE), false, true,
+                    )
+                    enabled = true
+                }
+                viz = visualizer
+                vizSession = session
+                Timber.tag(TAG).i("Visualizer attached on session %d", session)
+            }.onFailure { Timber.tag(TAG).w(it, "Visualizer unavailable (mic permission?)") }
+        }
     }
 
     private fun releaseVisualizer() {
@@ -490,8 +600,12 @@ class DisplayBridge @Inject constructor(
         private const val VIZ_MAX_RATE = 20000
         private const val VOLUME_STEP = 0.1f
         private const val HEARTBEAT_MS = 5000L
-        private const val RECONNECT_DELAY_MS = 4000L
-        private const val DISCOVERY_RETRY_MS = 12000L
+        private const val LYRIC_POLL_MS = 250L
+        private const val MIN_LCD_LETTERS = 2
+        private const val RECONNECT_DELAY_MS = 2000L
+        private const val DISCOVERY_RETRY_MS = 6000L
         private const val RESOLVE_TIMEOUT_MS = 8000L
+        private val MARKS_REGEX = Regex("\\p{M}+")
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

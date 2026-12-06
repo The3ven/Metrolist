@@ -6,6 +6,7 @@
 package com.metrolist.music.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import com.metrolist.music.utils.VideoStream
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
@@ -202,6 +204,8 @@ fun Thumbnail(
     isPlayerExpanded: () -> Boolean = { true },
     isLandscape: Boolean = false,
     isListenTogetherGuest: Boolean = false,
+    canvasVideo: VideoStream? = null,
+    isPlaying: Boolean = false,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
@@ -403,7 +407,9 @@ fun Thumbnail(
                                 isLandscape = isLandscape,
                                 isListenTogetherGuest = isListenTogetherGuest,
                                 currentMediaId = mediaMetadata?.id,
-                                currentMediaThumbnail = mediaMetadata?.thumbnailUrl
+                                currentMediaThumbnail = mediaMetadata?.thumbnailUrl,
+                                canvasVideo = canvasVideo,
+                                isPlaying = isPlaying
                             )
                         }
                     }
@@ -501,11 +507,14 @@ private fun ThumbnailItem(
     isListenTogetherGuest: Boolean = false,
     currentMediaId: String? = null,
     currentMediaThumbnail: String? = null,
+    canvasVideo: VideoStream? = null,
+    isPlaying: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val incrementalSeekSkipEnabled by rememberPreference(SeekExtraSeconds, defaultValue = false)
     var skipMultiplier by remember { mutableIntStateOf(1) }
     var lastTapTime by remember { mutableLongStateOf(0L) }
+    var videoFailed by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -564,16 +573,30 @@ private fun ThumbnailItem(
             if (hidePlayerThumbnail) {
                 HiddenThumbnailPlaceholder(textBackgroundColor = textBackgroundColor)
             } else {
-                val artworkUriToUse = if (item.mediaId == currentMediaId && !currentMediaThumbnail.isNullOrBlank()) {
-                    currentMediaThumbnail
-                } else {
-                    item.mediaMetadata.artworkUri?.toString()
-                }
+                val useVideo = canvasVideo != null && item.mediaId == currentMediaId && !videoFailed
+                // Reset failure flag when a new video arrives.
+                LaunchedEffect(canvasVideo) { videoFailed = false }
+                Crossfade(targetState = useVideo, label = "canvasCrossfade") { showVideo ->
+                    if (showVideo && canvasVideo != null) {
+                        CanvasVideo(
+                            video = canvasVideo,
+                            isPlaying = isPlaying,
+                            modifier = Modifier.fillMaxSize(),
+                            onFailed = { videoFailed = true },
+                        )
+                    } else {
+                        val artworkUriToUse = if (item.mediaId == currentMediaId && !currentMediaThumbnail.isNullOrBlank()) {
+                            currentMediaThumbnail
+                        } else {
+                            item.mediaMetadata.artworkUri?.toString()
+                        }
 
-                ThumbnailImage(
-                    artworkUri = artworkUriToUse,
-                    cropArtwork = cropAlbumArt
-                )
+                        ThumbnailImage(
+                            artworkUri = artworkUriToUse,
+                            cropArtwork = cropAlbumArt
+                        )
+                    }
+                }
             }
             
             // Cast button at top-right corner of thumbnail
