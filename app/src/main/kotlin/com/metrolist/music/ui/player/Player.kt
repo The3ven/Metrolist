@@ -143,7 +143,6 @@ import com.metrolist.music.LocalDownloadUtil
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
-import com.metrolist.music.constants.CanvasVideoKey
 import com.metrolist.music.constants.CropAlbumArtKey
 import com.metrolist.music.constants.DarkModeKey
 import com.metrolist.music.constants.HidePlayerThumbnailKey
@@ -230,7 +229,6 @@ fun BottomSheetPlayer(
     val (hidePlayerThumbnail, onHidePlayerThumbnailChange) = rememberPreference(HidePlayerThumbnailKey, false)
     val (hideStatusBarOnFullscreen) = rememberPreference(HideStatusBarOnFullscreenKey, false)
     val cropAlbumArt by rememberPreference(CropAlbumArtKey, false)
-    val (canvasVideoEnabled) = rememberPreference(CanvasVideoKey, true)
 
     var showInlineLyrics by rememberSaveable {
         mutableStateOf(false)
@@ -325,14 +323,6 @@ fun BottomSheetPlayer(
 
     val playbackState by playerConnection.playbackState.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
-    // Canvas video is only fetched while the full player is open (and wanted).
-    val canvasVideo =
-        rememberCanvasVideo(
-            mediaId = mediaMetadata?.id,
-            enabled = canvasVideoEnabled && state.isExpanded && !hidePlayerThumbnail,
-        )
-    var inlineCanvasFailed by remember { mutableStateOf(false) }
-    LaunchedEffect(canvasVideo) { inlineCanvasFailed = false }
     val currentSong by playerConnection.currentSong.collectAsStateWithLifecycle(initialValue = null)
     val automix by playerConnection.service.automixItems.collectAsStateWithLifecycle()
     val repeatMode by playerConnection.repeatMode.collectAsStateWithLifecycle()
@@ -1029,13 +1019,6 @@ fun BottomSheetPlayer(
                                             tint = textButtonColor.copy(alpha = 0.7f),
                                         )
                                     }
-                                } else if (canvasVideo != null && !inlineCanvasFailed) {
-                                    CanvasVideo(
-                                        video = canvasVideo,
-                                        isPlaying = isPlaying,
-                                        modifier = Modifier.fillMaxSize(),
-                                        onFailed = { inlineCanvasFailed = true },
-                                    )
                                 } else {
                                     AsyncImage(
                                         model = mediaMetadata.thumbnailUrl,
@@ -1972,8 +1955,6 @@ fun BottomSheetPlayer(
                                     isPlayerExpanded = isExpandedProvider,
                                     isLandscape = true,
                                     isListenTogetherGuest = isListenTogetherGuest,
-                                    canvasVideo = canvasVideo,
-                                    isPlaying = isPlaying,
                                 )
                             }
                         }
@@ -2036,8 +2017,6 @@ fun BottomSheetPlayer(
                                     modifier = Modifier.nestedScroll(state.preUpPostDownNestedScrollConnection),
                                     isPlayerExpanded = isExpandedProvider,
                                     isListenTogetherGuest = isListenTogetherGuest,
-                                    canvasVideo = canvasVideo,
-                                    isPlaying = isPlaying,
                                 )
                             }
                         }

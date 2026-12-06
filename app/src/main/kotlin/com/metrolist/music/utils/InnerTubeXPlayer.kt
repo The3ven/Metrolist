@@ -34,38 +34,10 @@ import timber.log.Timber
 import kotlin.time.Clock
 
 /** The sole stream extraction entry point for the Android app. */
-/** A directly playable (non-SABR) video stream for a track, used for the Canvas background. */
-data class VideoStream(
-    val url: String,
-    val mimeType: String?,
-    val width: Int?,
-    val height: Int?,
-    val headers: Map<String, String>,
-)
-
 object InnerTubeXPlayer {
     private const val TAG = "InnerTubeXPlayer"
     private const val STREAM_CLIENT_FAILURE_TTL_MS = 5 * 60 * 1000L
     private const val DEFAULT_STREAM_TTL_SECONDS = 5 * 60
-    private const val TAG_CANVAS = "CanvasVideo"
-    private val CANVAS_VIDEO_CLIENTS =
-        listOf(
-            // VR and TV clients are the least likely to be bot-gated and usually
-            // return a plain progressive video URL that ExoPlayer can loop.
-            "VISIONOS",
-            "IOS",
-            "TVHTML5",
-            "WEB",
-            "MWEB",
-            "WEB_EMBEDDED_PLAYER",
-            "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            "ANDROID_VR_NO_AUTH",
-            "ANDROID_VR",
-            "ANDROID_VR_1_65_10",
-            "ANDROID_VR_1_61_48",
-            "",
-        )
-
     @Volatile
     private var applicationContext: Context? = null
 
@@ -145,88 +117,6 @@ object InnerTubeXPlayer {
 
     fun clearStreamClientFailures() {
         streamClientFailures.clear()
-    }
-
-    /**
-     * Best-effort resolution of a directly playable video stream for [videoId]. This is
-     * a separate extraction from audio playback, so a missing or unsupported video can
-     * never affect playback; callers fall back to artwork when this returns null.
-     */
-    suspend fun videoStreamForPlayback(
-        videoId: String,
-        maxVideoHeight: Int = 360,
-    ): VideoStream? = withContext(Dispatchers.IO) {
-        // Try each client with SABR disabled first: that yields a direct progressive
-        // URL (mp4/HLS) which ExoPlayer can loop. Only if nothing returns a URL do we
-        // allow SABR, in case a client only offers a SABR bootstrap. HLS is allowed
-        // because the Canvas is muted and only needs picture.
-        suspend fun attempt(clientId: String, allowSabr: Boolean): VideoStream? {
-            val hints =
-                ContentHints(
-                    wantVideo = true,
-                    playbackClientOverrideId = clientId.ifEmpty { null },
-                    maxVideoHeight = maxVideoHeight,
-                ).withStreamCapabilities(allowHls = true, allowSabr = allowSabr, allowBoundedRange = true)
-            val stream =
-                try {
-                    bundle().extractor.extract(
-                        videoId = videoId,
-                        hints = hints,
-                        excludedClients = emptySet(),
-                        audioQuality = InnerTubeXAudioQuality.LOW,
-                        clientPlaybackNonce = generateClientPlaybackNonce(),
-                    )
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Timber.tag(TAG_CANVAS).d(error, "video via %s failed", clientId.ifEmpty { "default" })
-                    null
-                }
-            Timber.tag(TAG_CANVAS).i(
-                "probe %s (sabr=%s): url=%s heights=%s",
-                clientId.ifEmpty { "default" },
-                allowSabr,
-                stream?.videoUrl?.let { it.take(96) },
-                stream?.availableVideoHeights,
-            )
-            val url = stream?.videoUrl
-            if (url.isNullOrBlank()) return null
-            // Validate the URL is actually fetchable before committing to it;
-            // some clients return URLs that 403 (e.g. PoToken-gated).
-            val validationCode =
-                withContext(Dispatchers.IO) {
-                    try {
-                        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                        stream.headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-                        conn.requestMethod = "GET"
-                        conn.setRequestProperty("Range", "bytes=0-0")
-                        conn.connectTimeout = 8000
-                        conn.readTimeout = 8000
-                        conn.responseCode.also { conn.disconnect() }
-                    } catch (e: Exception) {
-                        Timber.tag(TAG_CANVAS).d(e, "validate %s failed", clientId.ifEmpty { "default" })
-                        -1
-                    }
-                }
-            Timber.tag(TAG_CANVAS).i(
-                "validate %s: http=%d",
-                clientId.ifEmpty { "default" },
-                validationCode,
-            )
-            if (validationCode !in 200..299 && validationCode != 206) return null
-            return VideoStream(url, stream.videoMimeType, stream.videoWidth, stream.videoHeight, stream.headers)
-        }
-
-        for (clientId in CANVAS_VIDEO_CLIENTS) {
-            val result = attempt(clientId, allowSabr = false)
-            if (result != null) return@withContext result
-        }
-        for (clientId in CANVAS_VIDEO_CLIENTS) {
-            val result = attempt(clientId, allowSabr = true)
-            if (result != null) return@withContext result
-        }
-        Timber.tag(TAG_CANVAS).i("video resolve %s: none", videoId)
-        null
     }
 
     internal suspend fun <T : Any> resolveWithClientFallback(
