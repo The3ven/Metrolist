@@ -19,6 +19,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.metrolist.android.MainActivity
 import com.metrolist.android.R
+import com.metrolist.android.utils.MusicFileExporter
 import com.metrolist.innertubex.extraction.ContentHints
 import com.metrolist.innertubex.extraction.StreamResolveException
 import com.metrolist.innertubex.sabr.SabrProtocolException
@@ -318,6 +319,11 @@ class SongDownloadManager(
                         }
                     }
                     showAggregateNotification(force = true)
+                }
+                // Auto-export never affects the download result.
+                if (!task.control.isCancelled && Settings.shared.autoExportDownloads) {
+                    runCatching { MusicFileExporter.export(context, song, audioCacheManager) }
+                        .onFailure { Timber.tag(TAG).w(it, "auto-export failed songId=%s", song.id) }
                 }
             } catch (e: Exception) {
                 // A cancelled resolver flight must not cancel the queue worker while its own job is still active.

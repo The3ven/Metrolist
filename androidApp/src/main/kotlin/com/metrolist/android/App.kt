@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.util.Log
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.core.app.NotificationChannelCompat
@@ -51,6 +52,7 @@ import com.metrolist.android.ui.GlobalPlaybackNetworkMonitor
 import com.metrolist.android.update.AppUpdateManager
 import com.metrolist.android.utils.CrashHandler
 import com.metrolist.android.utils.IconUtils
+import com.metrolist.android.utils.MusicFileExporter
 import com.metrolist.android.utils.SentryManager
 import com.metrolist.android.utils.createAppImageLoader
 import com.metrolist.android.utils.isAndroidTv
@@ -434,6 +436,21 @@ class App :
 
     internal fun restoreDeviceConnectIfEnabled() {
         val canUseLocalNetwork = AndroidDeviceConnect.canUseLocalNetwork(this)
+        AndroidDeviceConnect.manager.fileReceiver = { _, _, file ->
+            val saved = MusicFileExporter.saveReceived(applicationContext, file)
+            withContext(Dispatchers.Main) {
+                Toast
+                    .makeText(
+                        this@App,
+                        if (saved != null) {
+                            getString(R.string.file_received, saved)
+                        } else {
+                            getString(R.string.file_receive_failed)
+                        },
+                        Toast.LENGTH_LONG,
+                    ).show()
+            }
+        }
         get<CoroutineScope>().launch {
             AndroidDeviceConnect.manager.restoreIfEnabled(applicationContext, canUseLocalNetwork)
         }

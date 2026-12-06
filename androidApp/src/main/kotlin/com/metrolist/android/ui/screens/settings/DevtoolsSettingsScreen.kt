@@ -62,6 +62,8 @@ import com.metrolist.shared.generated.resources.devtools_switch_description
 import com.metrolist.shared.generated.resources.devtools_title
 import com.metrolist.shared.generated.resources.disable
 import com.metrolist.shared.generated.resources.settings_crash_reports_summary
+import com.metrolist.shared.generated.resources.shake_to_send_logs
+import com.metrolist.shared.generated.resources.shake_to_send_logs_description
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.PopupVisibility
@@ -120,6 +122,8 @@ fun DevtoolsSettingsScreen(
     val directOptions = listOf(automaticOption) + clientOptions.filterNot(ClientRow::isSabr)
     val sabrOptions = listOf(sabrFirstOption) + clientOptions.filter(ClientRow::isSabr)
 
+    var shakeToSendLogs by remember { mutableStateOf(Settings.shared.shakeToSendLogs) }
+
     SettingsSubScreen(
         title = stringResource(Res.string.devtools_title),
         onNavigateBack = onNavigateBack,
@@ -132,6 +136,22 @@ fun DevtoolsSettingsScreen(
         ) {
             Text(stringResource(Res.string.crash_logs))
         }
+        Material3SettingsGroup(
+            horizontalPadding = 16.dp,
+            items =
+                listOf(
+                    Material3SettingsItem(
+                        title = { Text(stringResource(Res.string.shake_to_send_logs)) },
+                        description = { Text(stringResource(Res.string.shake_to_send_logs_description)) },
+                        icon = MetrolistIcons.Default.Settings,
+                        trailingContent = { ExpressiveSwitch(checked = shakeToSendLogs, onCheckedChange = null) },
+                        onClick = {
+                            shakeToSendLogs = !shakeToSendLogs
+                            Settings.shared.shakeToSendLogs = shakeToSendLogs
+                        },
+                    ),
+                ),
+        )
         Text(
             stringResource(Res.string.settings_crash_reports_summary),
             modifier = Modifier.padding(horizontal = 16.dp),

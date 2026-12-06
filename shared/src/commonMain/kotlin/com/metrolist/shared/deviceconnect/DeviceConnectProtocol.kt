@@ -30,6 +30,7 @@ object DcMessageTypes {
     const val AUTH_RESULT = "auth_result"
     const val DEVICE_INFO = "device_info"
     const val PLAYBACK = "playback"
+    const val FILE = "file"
     const val PING = "ping"
     const val PONG = "pong"
     const val BYE = "bye"
@@ -44,6 +45,7 @@ object DcMessageTypes {
             AUTH_RESULT,
             DEVICE_INFO,
             PLAYBACK,
+            FILE,
             PING,
             PONG,
             BYE,
@@ -137,6 +139,23 @@ internal data class PlaybackChunkPayload(
     val data: String,
 )
 
+/**
+ * One chunk of a peer-to-peer file transfer (song sharing between paired apps).
+ * Chunks of one [transferId] are base64 audio slices sent in ascending [index].
+ */
+@Serializable
+data class FileChunkPayload(
+    val transferId: String,
+    val songId: String,
+    val title: String,
+    val artist: String,
+    val mimeType: String,
+    val index: Int,
+    val count: Int,
+    val totalBytes: Int,
+    val data: String,
+)
+
 @Serializable
 data class PingPayload(
     val t: Long,
@@ -172,6 +191,7 @@ fun decodePayload(
         DcMessageTypes.AUTH_RESULT -> DcJson.decodeFromString<AuthResultPayload>(json)
         DcMessageTypes.DEVICE_INFO -> DcJson.decodeFromString<DeviceInfoPayload>(json)
         DcMessageTypes.PLAYBACK -> DcJson.decodeFromString<PlaybackChunkPayload>(json)
+        DcMessageTypes.FILE -> DcJson.decodeFromString<FileChunkPayload>(json)
         DcMessageTypes.PING -> DcJson.decodeFromString<PingPayload>(json)
         DcMessageTypes.PONG -> DcJson.decodeFromString<PongPayload>(json)
         DcMessageTypes.BYE -> DcJson.decodeFromString<ByePayload>(json)

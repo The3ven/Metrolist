@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.metrolist.android.LocalListenTogetherManager
 import com.metrolist.android.LocalPlaylistAdder
+import com.metrolist.android.ui.component.SendToDeviceDialog
+import com.metrolist.android.ui.component.ShareToStoryDialog
 import com.metrolist.android.listentogether.AndroidListenTogetherManager
 import com.metrolist.android.playback.PlayerConnection
 import com.metrolist.android.utils.startActivitySafely
@@ -28,7 +30,9 @@ import com.metrolist.shared.generated.resources.disliked_song
 import com.metrolist.shared.generated.resources.refetch
 import com.metrolist.shared.generated.resources.refetch_desc
 import com.metrolist.shared.generated.resources.removed_dislike
+import com.metrolist.shared.generated.resources.send_to_device
 import com.metrolist.shared.generated.resources.share_song
+import com.metrolist.shared.generated.resources.share_to_story
 import com.metrolist.shared.generated.resources.song_updated
 import com.metrolist.shared.generated.resources.suggested_to_host
 import com.metrolist.shared.listentogether.ListenTogetherRoomRole
@@ -105,6 +109,8 @@ fun SongMenu(
     val isGuest = isInListenTogetherRoom && listenTogetherRole == ListenTogetherRoomRole.GUEST
     var showEditDialog by remember { mutableStateOf(false) }
     var showDetails by remember(song.id) { mutableStateOf(false) }
+    var showStoryDialog by remember(song.id) { mutableStateOf(false) }
+    var showSendDialog by remember(song.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val menuSheetState = rememberModalSheetState(confirmValueChange = { it != SheetValue.Hidden || !downloadAction.isConfirming() })
     val isTv = LocalIsTv.current
@@ -204,6 +210,20 @@ fun SongMenu(
             trailingPrimaryActions = trailingPrimaryActions,
             additionalActions =
                 listOfNotNull(
+                    PlayerMenuAction(
+                        MetrolistIcons.Outlined.Share,
+                        stringResource(Res.string.share_to_story),
+                        onClick = { showStoryDialog = true },
+                    ),
+                    if (downloadAction.isDownloaded) {
+                        PlayerMenuAction(
+                            MetrolistIcons.Outlined.Devices,
+                            stringResource(Res.string.send_to_device),
+                            onClick = { showSendDialog = true },
+                        )
+                    } else {
+                        null
+                    },
                     onRefetch?.let {
                         PlayerMenuAction(
                             MetrolistIcons.Outlined.Refresh,
@@ -216,6 +236,18 @@ fun SongMenu(
                     },
                 ),
         )
+    if (showStoryDialog) {
+        ShareToStoryDialog(
+            title = song.title,
+            artist = song.artists.joinToString(", ") { it.name },
+            coverArtUrl = song.thumbnail,
+            linkUrl = ShareUrls.song(song.id),
+            onDismiss = { showStoryDialog = false },
+        )
+    }
+    if (showSendDialog) {
+        SendToDeviceDialog(song = song, onDismiss = { showSendDialog = false })
+    }
     if (showDetails) {
         SongDetailsSheet(song = song, onDismiss = onDismiss)
     } else if (showEditDialog) {

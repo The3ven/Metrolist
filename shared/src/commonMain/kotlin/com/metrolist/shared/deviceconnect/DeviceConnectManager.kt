@@ -132,6 +132,31 @@ class DeviceConnectManager
             val deviceType: DeviceConnectDeviceType = DeviceConnectDeviceType.UNKNOWN,
         )
 
+        /** A file shared between two paired apps. */
+        data class SharedFile(
+            val songId: String,
+            val title: String,
+            val artist: String,
+            val mimeType: String,
+            val bytes: ByteArray,
+        ) {
+            override fun equals(other: Any?): Boolean {
+                if (this === other) return true
+                if (other !is SharedFile) return false
+                return songId == other.songId && title == other.title && artist == other.artist &&
+                    mimeType == other.mimeType && bytes.contentEquals(other.bytes)
+            }
+
+            override fun hashCode(): Int {
+                var result = songId.hashCode()
+                result = 31 * result + title.hashCode()
+                result = 31 * result + artist.hashCode()
+                result = 31 * result + mimeType.hashCode()
+                result = 31 * result + bytes.contentHashCode()
+                return result
+            }
+        }
+
         data class State(
             val enabled: Boolean = false,
             val localDeviceId: String = "",
@@ -205,6 +230,13 @@ class DeviceConnectManager
         // UI writes and Default-dispatcher reads require cross-thread visibility.
         @Volatile
         private var localInfo: DeviceInfoPayload? = null
+
+        /**
+         * Receives files sent by a paired peer. The host sets this to persist the file
+         * (for example into the downloads cache or the Music folder).
+         */
+        @Volatile
+        var fileReceiver: (suspend (peerId: String, peerName: String, file: SharedFile) -> Unit)? = null
 
         val remote =
             DeviceConnectRemote(
@@ -458,6 +490,18 @@ class DeviceConnectManager
                     connections.values.firstOrNull { it.device.id == deviceId && it.supportsPlayback() }
                 } ?: return false
             return session.queuePlayback(message)
+        }
+
+        /** Shares a file with a paired, connected device (AirDrop-style song sharing). */
+        suspend fun sendFile(
+            deviceId: String,
+            file: SharedFile,
+        ): Boolean {
+            val session =
+                stateMutex.withLock {
+                    connections.values.firstOrNull { it.device.id == deviceId && it.device.state == PeerState.CONNECTED }
+                } ?: return false
+            return session.sendFile(file)
         }
 
         fun approvePairing(requestId: String) {
@@ -1442,6 +1486,10 @@ class DeviceConnectManager
                         onPlaybackChunk(payload)
                     }
 
+                    is FileChunkPayload -> {
+                        onFileChunk(payload)
+                    }
+
                     is PingPayload -> {
                         onPing(payload)
                     }
@@ -2179,6 +2227,101 @@ class DeviceConnectManager
                 }
             }
 
+            private val fileAssemblies = mutableMapOf<String, FileAssembly>()
+
+            private suspend fun onFileChunk(chunk: FileChunkPayload) {
+                if (closing) return
+                if (device.state != PeerState.CONNECTED) {
+                    protocolViolation("file before pairing completed")
+                    return
+                }
+                var assembly = fileAssemblies[chunk.transferId]
+                if (assembly == null) {
+                    if (chunk.index != 0 || chunk.count <= 0 || chunk.totalBytes !in 1..MAX_FILE_BYTES) {
+                        protocolViolation("invalid file transfer")
+                        return
+                    }
+                    assembly = FileAssembly(chunk.copy(data = ""), ByteArray(chunk.totalBytes), 0)
+                    fileAssemblies[chunk.transferId] = assembly
+                }
+                val header = assembly.header
+                if (chunk.index != assembly.next || chunk.count != header.count ||
+                    chunk.totalBytes != header.totalBytes || chunk.songId != header.songId
+                ) {
+                    fileAssemblies.remove(chunk.transferId)
+                    protocolViolation("out-of-order file chunk")
+                    return
+                }
+                val decoded =
+                    try {
+                        chunk.data.fromBase64()
+                    } catch (_: Exception) {
+                        fileAssemblies.remove(chunk.transferId)
+                        protocolViolation("invalid file chunk")
+                        return
+                    }
+                val expected =
+                    minOf(FILE_CHUNK_BYTES.toLong(), chunk.totalBytes - chunk.index.toLong() * FILE_CHUNK_BYTES)
+                        .toInt()
+                if (decoded.size != expected) {
+                    fileAssemblies.remove(chunk.transferId)
+                    protocolViolation("invalid file chunk size")
+                    return
+                }
+                decoded.copyInto(assembly.bytes, chunk.index * FILE_CHUNK_BYTES)
+                assembly.next++
+                if (assembly.next == header.count) {
+                    fileAssemblies.remove(chunk.transferId)
+                    logInfo("$logTag received file \"${header.title}\" (${header.totalBytes} bytes) from ${device.name}.")
+                    fileReceiver?.invoke(
+                        device.id,
+                        device.name,
+                        SharedFile(header.songId, header.title, header.artist, header.mimeType, assembly.bytes),
+                    )
+                }
+            }
+
+            /** Streams [file] to the peer in ordered chunks over the encrypted channel. */
+            suspend fun sendFile(file: SharedFile): Boolean {
+                if (closing || device.state != PeerState.CONNECTED || file.bytes.isEmpty() ||
+                    file.bytes.size > MAX_FILE_BYTES
+                ) {
+                    return false
+                }
+                val transferId = DeviceCrypto.secureRandomBytes(16).toBase64()
+                val count = (file.bytes.size + FILE_CHUNK_BYTES - 1) / FILE_CHUNK_BYTES
+                return try {
+                    sendMutex.withLock {
+                        for (index in 0 until count) {
+                            val start = index * FILE_CHUNK_BYTES
+                            val end = minOf(start + FILE_CHUNK_BYTES, file.bytes.size)
+                            sendEncryptedLocked(
+                                DcMessageTypes.FILE,
+                                DcJson.encodeToString(
+                                    FileChunkPayload(
+                                        transferId = transferId,
+                                        songId = file.songId,
+                                        title = file.title,
+                                        artist = file.artist,
+                                        mimeType = file.mimeType,
+                                        index = index,
+                                        count = count,
+                                        totalBytes = file.bytes.size,
+                                        data = file.bytes.copyOfRange(start, end).toBase64(),
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    logInfo("$logTag sent file \"${file.title}\" (${file.bytes.size} bytes) to ${device.name}.")
+                    true
+                } catch (_: Exception) {
+                    close()
+                    currentCoroutineContext().ensureActive()
+                    false
+                }
+            }
+
             private suspend fun onPlaybackChunk(payload: PlaybackChunkPayload) {
                 if (closing) return
                 if (!supportsPlayback()) {
@@ -2755,6 +2898,8 @@ class DeviceConnectManager
             private const val MAX_CONNECTIONS = 8
             private const val MAX_LOG_ENTRIES = 200
             private const val MAX_LOG_MESSAGE_CHARS = 4_096
+            private const val FILE_CHUNK_BYTES = 24 * 1024
+            private const val MAX_FILE_BYTES = 64 * 1024 * 1024
             private const val MAX_LOG_CHARS = 64 * 1_024
         }
     }
@@ -2814,3 +2959,10 @@ private class ClientDeviceChannel(
         }
     }
 }
+
+/** In-progress incoming file transfer, assembled chunk by chunk. */
+private class FileAssembly(
+    val header: FileChunkPayload,
+    val bytes: ByteArray,
+    var next: Int,
+)

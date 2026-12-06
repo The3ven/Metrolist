@@ -60,6 +60,8 @@ import com.metrolist.shared.api.artwork.AnimatedArtworkService
 import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.animated_artwork_cache
+import com.metrolist.shared.generated.resources.auto_export_downloads
+import com.metrolist.shared.generated.resources.auto_export_downloads_desc
 import com.metrolist.shared.generated.resources.cache_size_warning_message
 import com.metrolist.shared.generated.resources.cache_size_warning_title
 import com.metrolist.shared.generated.resources.cache_whole_song_while_playing
@@ -205,6 +207,7 @@ fun StorageSettingsScreen(
     var musicVideoCacheEntries by remember { mutableIntStateOf(0) }
     var maxSongCacheSize by remember { mutableIntStateOf(Settings.shared.maxSongCacheSize) }
     var cacheWholeSongWhilePlaying by remember { mutableStateOf(Settings.shared.cacheWholeSongWhilePlaying) }
+    var autoExportDownloads by remember { mutableStateOf(Settings.shared.autoExportDownloads) }
     var maxImageCacheSize by remember { mutableIntStateOf(Settings.shared.maxImageCacheSize) }
     var maxAnimatedCoverCacheSize by remember { mutableIntStateOf(Settings.shared.animatedArtworkCacheSize) }
     var cacheLimitRequestId by remember { mutableIntStateOf(0) }
@@ -882,6 +885,21 @@ fun StorageSettingsScreen(
                                     cacheWholeSongWhilePlaying = enabled
                                 },
                                 enabled = maxSongCacheSize != 0,
+                            ),
+                        isFirst = false,
+                        isLast = false,
+                    )
+
+                    SettingsSubScreenItemRow(
+                        item =
+                            switchSettingsItem(
+                                title = stringResource(Res.string.auto_export_downloads),
+                                description = stringResource(Res.string.auto_export_downloads_desc),
+                                checked = autoExportDownloads,
+                                onCheckedChange = { enabled ->
+                                    Settings.shared.autoExportDownloads = enabled
+                                    autoExportDownloads = enabled
+                                },
                             ),
                         isFirst = false,
                         isLast = false,

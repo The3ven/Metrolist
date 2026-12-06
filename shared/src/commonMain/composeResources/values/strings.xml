@@ -913,6 +913,35 @@
     <string name="settings_about_title">About Metrolist</string>
     <!-- Translators: Heading for devtools in the settings and app-wide dialogs. -->
     <string name="devtools_title" translatable="false">Devtools</string>
+    <string name="shake_to_send_logs">Shake to send logs</string>
+    <string name="shake_to_send_logs_description">Shake your device to collect and share recent app logs.</string>
+    <string name="send_logs">Send logs</string>
+    <string name="send_logs_prompt">Shake detected. Send the recent app logs for diagnostics?</string>
+    <string name="send_logs_subject">Metrolist diagnostics log</string>
+    <string name="send_logs_failed">Could not share the log.</string>
+    <string name="auto_export_downloads">Export downloads to Music folder</string>
+    <string name="auto_export_downloads_desc">Copy completed downloads to Music/Metrolist so other apps can use them.</string>
+    <string name="share_to_instagram_story">Share to Instagram Story</string>
+    <string name="share_to_story">Share to story</string>
+    <string name="story_preparing">Preparing preview…</string>
+    <string name="story_background_gradient">Gradient</string>
+    <string name="story_background_blurred">Blurred art</string>
+    <string name="story_font">Font</string>
+    <string name="story_font_sans">Sans</string>
+    <string name="story_font_serif">Serif</string>
+    <string name="story_font_mono">Mono</string>
+    <string name="story_add_link_hint">Include a link to the song</string>
+    <string name="story_share_failed">Could not share the story.</string>
+    <string name="story_failed">Could not render the story.</string>
+    <string name="send_to_device">Send to device</string>
+    <string name="send_to_device_empty">No paired devices. Pair one in Settings → Integrations first.</string>
+    <string name="send_to_device_connected">Connected</string>
+    <string name="send_to_device_offline">Offline</string>
+    <string name="send_action">Send</string>
+    <string name="file_sent">File sent</string>
+    <string name="file_send_failed">Could not send the file</string>
+    <string name="file_received">Received file: %1$s</string>
+    <string name="file_receive_failed">Could not save the received file</string>
     <!-- Translators: Label for devtools enabled in the About screen. -->
     <string name="devtools_enabled" translatable="false">Devtools enabled</string>
     <string name="devtools_disable_title" translatable="false">Disable developer tools?</string>

@@ -447,6 +447,7 @@ dependencies {
 
     implementation(libs.activity)
     implementation(libs.androidx.exifinterface)
+    implementation("com.google.zxing:core:3.5.3")
     implementation(libs.lifecycle.process)
     implementation(libs.androidx.work.runtime)
     implementation(libs.shizuku.api)
