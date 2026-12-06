@@ -1302,7 +1302,8 @@ class DeviceConnectManager
                     )
                 channel.send(DcJson.encodeToString(wire))
                 helloCommitSent = true
-                logDebug("$logTag → hello_commit (cleartext)")
+                logDebug("$logTag → hello_commit (cleartext): ${DcJson.encodeToString(wire)}")
+                logDebug("$logTag local hello material: role=${localHello.role} deviceId=${localHello.deviceId} nonce=${localHello.nonce} publicKey=${localHello.publicKey} commitment=${localHelloCommitment.toBase64()}")
             }
 
             private suspend fun sendHello() {
@@ -1316,11 +1317,12 @@ class DeviceConnectManager
                     )
                 channel.send(DcJson.encodeToString(wire))
                 helloSent = true
-                logDebug("$logTag → hello (cleartext)")
+                logDebug("$logTag → hello (cleartext): ${DcJson.encodeToString(wire)}")
             }
 
             private suspend fun handleText(text: String) {
                 if (closing) return
+                logDebug("$logTag ← raw frame (${text.length} chars): ${text.take(2000)}")
                 if (text.length.toLong() > DEVICE_CONNECT_MAX_FRAME_BYTES ||
                     text.encodeToByteArray().size > DEVICE_CONNECT_MAX_FRAME_BYTES
                 ) {
@@ -1464,6 +1466,7 @@ class DeviceConnectManager
             }
 
             private suspend fun onHelloCommit(wire: DcWire) {
+                logDebug("$logTag onHelloCommit raw payload: ${wire.payload}")
                 if (peerHelloCommit != null || peerHello != null) {
                     protocolViolation("duplicate HELLO commitment")
                     return
@@ -1494,6 +1497,7 @@ class DeviceConnectManager
             }
 
             private suspend fun onHello(wire: DcWire) {
+                logDebug("$logTag onHello raw payload: ${wire.payload}")
                 if (peerHello != null) {
                     protocolViolation("duplicate HELLO")
                     return
@@ -1561,6 +1565,7 @@ class DeviceConnectManager
                 outboundKey = deviceConnectTrafficKey(shared, transcript, localRole)
                 inboundKey = deviceConnectTrafficKey(shared, transcript, peerRole)
                 pairSecret = deviceConnectPairSecret(shared, transcript)
+                logInfo("$logTag crypto derived: shared=${shared.toBase64()} transcript=${transcript.toBase64()} outbound=${outboundKey?.toBase64()} inbound=${inboundKey?.toBase64()} pairSecret=${pairSecret?.toBase64()}")
                 val discovered =
                     stateMutex.withLock {
                         if (!isIncoming && expectedPeerId == null) peerById.remove(device.id)
@@ -1639,10 +1644,12 @@ class DeviceConnectManager
                         supportsCodePairing = supportsCodePairing,
                     )
                 localIdentity = payload
+                logDebug("$logTag → identity: ${DcJson.encodeToString(payload)}")
                 sendEncrypted(DcMessageTypes.IDENTITY, payload)
             }
 
             private suspend fun onIdentity(payload: IdentityPayload) {
+                logDebug("$logTag ← identity: ${DcJson.encodeToString(payload)}")
                 if (peerIdentity != null) {
                     protocolViolation("duplicate identity")
                     return
@@ -1692,6 +1699,7 @@ class DeviceConnectManager
                     val pairingTranscript = deviceConnectCodePairingTranscript(transcript, localRole, local, payload)
                     pairSecret = deviceConnectPairSecret(checkNotNull(pairSecret), pairingTranscript)
                     transcriptHash = pairingTranscript
+                    logDebug("$logTag code pairing transcript: ${pairingTranscript.toBase64()} pairSecret=${pairSecret?.toBase64()}")
                 }
                 peerIdentity = payload
                 peerHasPair = payload.hasPair
@@ -2111,7 +2119,7 @@ class DeviceConnectManager
                         requestId = connectionId,
                         deviceId = peer.deviceId,
                         deviceName = device.name,
-                        sas = if (requiresCodeApproval()) deviceConnectSas(pairSecret ?: return) else "",
+                        sas = if (requiresCodeApproval()) deviceConnectSas(pairSecret ?: return).also { logInfo("$logTag pairing SAS code: $it") } else "",
                         requiresApproval = requiresApproval,
                         expiresAtEpochMs = pairingExpiresAt,
                     )
@@ -2137,6 +2145,7 @@ class DeviceConnectManager
             }
 
             private suspend fun onDeviceInfo(payload: DeviceInfoPayload) {
+                logDebug("$logTag ← device_info: ${DcJson.encodeToString(payload)}")
                 if (!ensureSessionIdentityCurrent()) return
                 if (!isValidDeviceId(payload.deviceId) || payload.deviceId != device.id) {
                     protocolViolation("invalid device info id")
@@ -2304,6 +2313,10 @@ class DeviceConnectManager
                     )
                 val text = DcJson.encodeToString(wire)
                 check(text.encodeToByteArray().size <= DEVICE_CONNECT_MAX_FRAME_BYTES) { "oversized outbound frame" }
+                if (type != DcMessageTypes.PLAYBACK && type != DcMessageTypes.PING && type != DcMessageTypes.PONG) {
+                    logDebug("$logTag → $type plain (seq=$sentSeq): ${json.take(2000)}")
+                    logDebug("$logTag → $type wire (seq=$sentSeq): ${text.take(2000)}")
+                }
                 channel.send(text)
                 if (type != DcMessageTypes.PLAYBACK && type != DcMessageTypes.PING && type != DcMessageTypes.PONG) {
                     logDebug("$logTag → $type (enc, seq=$sentSeq)")
