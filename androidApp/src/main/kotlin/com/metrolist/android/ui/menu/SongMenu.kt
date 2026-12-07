@@ -246,7 +246,7 @@ fun SongMenu(
         )
     }
     if (showSendDialog) {
-        SendToDeviceDialog(song = song, onDismiss = { showSendDialog = false })
+        SendToDeviceDialog(songs = listOf(song), onDismiss = { showSendDialog = false })
     }
     if (showDetails) {
         SongDetailsSheet(song = song, onDismiss = onDismiss)

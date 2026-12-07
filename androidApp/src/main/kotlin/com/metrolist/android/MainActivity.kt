@@ -59,6 +59,7 @@ import com.metrolist.android.playback.resolveIncomingPlaybackSong
 import com.metrolist.android.playback.toAndroidContentHints
 import com.metrolist.android.ui.IncomingDestination
 import com.metrolist.android.ui.MetrolistApp
+import com.metrolist.android.ui.component.SendToDeviceDialog
 import com.metrolist.android.ui.component.ShakeToSendLogs
 import com.metrolist.android.ui.screens.settings.DiscordLoginFlow
 import com.metrolist.android.ui.theme.MetrolistTheme
@@ -74,6 +75,7 @@ import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.applyContentRegion
 import com.metrolist.shared.ui.LocalIsInPipMode
+import com.metrolist.shared.ui.components.LocalSendToDevice
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.theme.appearanceDensity
 import com.metrolist.shared.youtube.playback.AndroidTokenProvider
@@ -305,8 +307,10 @@ class MainActivity : ComponentActivity() {
                         override val minimumTouchTargetSize = systemViewConfiguration.minimumTouchTargetSize * touchTargetScale
                     }
                 }
+            var sendToDeviceSongs by remember { mutableStateOf<List<SongItem>?>(null) }
             CompositionLocalProvider(
                 LocalStartupPresentation provides startupPresentation,
+                LocalSendToDevice provides ({ songs: List<SongItem> -> sendToDeviceSongs = songs }),
                 LocalViewConfiguration provides viewConfiguration,
                 LocalMinimumInteractiveComponentSize provides LocalMinimumInteractiveComponentSize.current * touchTargetScale,
                 LocalIsInPipMode provides isInPipModeState.value,
@@ -329,6 +333,9 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                         ShakeToSendLogs()
+                        sendToDeviceSongs?.let { songs ->
+                            SendToDeviceDialog(songs = songs, onDismiss = { sendToDeviceSongs = null })
+                        }
                     } else {
                         val tvDevice = remember { isAndroidTv() }
                         CompositionLocalProvider(LocalIsTv provides tvDevice) {

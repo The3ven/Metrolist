@@ -94,13 +94,13 @@ class ShakeDetector(
 
     companion object {
         /** Rising-edge threshold for a swing (g). At rest ≈ 1.0. */
-        private const val HIGH_G = 1.5
+        private const val HIGH_G = 1.25
 
         /** Must fall below this to arm the next swing - the hysteresis band (anti-jitter). */
-        private const val LOW_G = 1.1
+        private const val LOW_G = 1.05
 
         /** Swings needed to fire. */
-        private const val REQUIRED_PEAKS = 3
+        private const val REQUIRED_PEAKS = 2
 
         /** Debounce between counted swings (ms). */
         private const val MIN_GAP_MS = 100L

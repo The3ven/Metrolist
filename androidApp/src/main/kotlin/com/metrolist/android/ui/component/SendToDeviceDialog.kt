@@ -4,9 +4,11 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,11 +44,11 @@ import org.koin.compose.koinInject
 
 /**
  * AirDrop-style song sharing: lists paired Device Connect peers and sends the
- * downloaded audio file over the encrypted link.
+ * downloaded audio files (one or many) over the encrypted link.
  */
 @Composable
 fun SendToDeviceDialog(
-    song: SongItem,
+    songs: List<SongItem>,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -54,9 +56,10 @@ fun SendToDeviceDialog(
     val scope = rememberCoroutineScope()
     val state by AndroidDeviceConnect.manager.state.collectAsState()
     var sendingTo by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (sendingTo == null) onDismiss() },
         title = { Text(stringResource(Res.string.send_to_device)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -88,35 +91,46 @@ fun SendToDeviceDialog(
                                 enabled = connected && sendingTo == null,
                                 onClick = {
                                     sendingTo = device.deviceId
+                                    progress = 0 to songs.size
                                     scope.launch {
-                                        val bytes =
-                                            withContext(Dispatchers.IO) {
-                                                val resource =
-                                                    cacheManager.getCachedPlaybackResource(song, touch = false)
-                                                resource?.url?.toUri()?.let { uri ->
-                                                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                        var sent = 0
+                                        for (song in songs) {
+                                            val bytes =
+                                                withContext(Dispatchers.IO) {
+                                                    val resource = cacheManager.getCachedPlaybackResource(song, touch = false)
+                                                    resource?.url?.toUri()?.let { uri ->
+                                                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                                    }
                                                 }
+                                            if (bytes != null) {
+                                                val ok =
+                                                    AndroidDeviceConnect.manager.sendFile(
+                                                        device.deviceId,
+                                                        DeviceConnectManager.SharedFile(
+                                                            songId = song.id,
+                                                            title = song.title,
+                                                            artist = song.artists.joinToString(", ") { it.name },
+                                                            mimeType = "audio/mp4",
+                                                            bytes = bytes,
+                                                        ),
+                                                    )
+                                                if (ok) sent++
                                             }
-                                        val ok =
-                                            bytes != null &&
-                                                AndroidDeviceConnect.manager.sendFile(
-                                                    device.deviceId,
-                                                    DeviceConnectManager.SharedFile(
-                                                        songId = song.id,
-                                                        title = song.title,
-                                                        artist = song.artists.joinToString(", ") { it.name },
-                                                        mimeType = "audio/mp4",
-                                                        bytes = bytes,
-                                                    ),
-                                                )
+                                            progress = sent to songs.size
+                                        }
                                         sendingTo = null
+                                        progress = null
                                         Toast
                                             .makeText(
                                                 context,
-                                                context.getString(if (ok) R.string.file_sent else R.string.file_send_failed),
+                                                if (sent == songs.size) {
+                                                    context.getString(R.string.file_sent)
+                                                } else {
+                                                    context.getString(R.string.file_send_failed)
+                                                },
                                                 Toast.LENGTH_SHORT,
                                             ).show()
-                                        if (ok) onDismiss()
+                                        if (sent > 0) onDismiss()
                                     }
                                 },
                             ) {
@@ -128,11 +142,22 @@ fun SendToDeviceDialog(
                             }
                         }
                     }
+                    progress?.let { (sent, total) ->
+                        LinearProgressIndicator(
+                            progress = { if (total > 0) sent.toFloat() / total else 0f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "$sent / $total",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = sendingTo == null) {
                 Text(stringResource(Res.string.close))
             }
         },
