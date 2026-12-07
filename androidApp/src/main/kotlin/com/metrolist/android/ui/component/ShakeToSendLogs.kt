@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.metrolist.android.ui.theme.MetrolistTheme
 import com.metrolist.android.utils.LogCollector
 import com.metrolist.android.utils.ShakeDetector
 import com.metrolist.shared.generated.resources.Res
@@ -71,7 +72,8 @@ fun ShakeToSendLogs() {
         val chooserTitle = stringResource(Res.string.send_logs)
         val subject = stringResource(Res.string.send_logs_subject)
         val failed = stringResource(Res.string.send_logs_failed)
-        AlertDialog(
+        MetrolistTheme {
+            AlertDialog(
             onDismissRequest = { showDialog = false },
             title = { Text(stringResource(Res.string.send_logs)) },
             text = { Text(stringResource(Res.string.send_logs_prompt)) },
@@ -95,6 +97,7 @@ fun ShakeToSendLogs() {
                     Text(stringResource(Res.string.cancel))
                 }
             },
-        )
+            )
+        }
     }
 }
