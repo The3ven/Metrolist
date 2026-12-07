@@ -62,6 +62,7 @@ import com.metrolist.android.playback.AudioCacheManager
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.playback.SongDownloadManager
 import com.metrolist.android.playback.launchSystemEqualizer
+import com.metrolist.android.ui.component.ShareToStoryDialog
 import com.metrolist.android.ui.component.rememberMetroEqProfilePicker
 import com.metrolist.android.ui.download.rememberDownloadPermissionGate
 import com.metrolist.shared.db.MusicDatabase
@@ -85,6 +86,7 @@ import com.metrolist.shared.generated.resources.queued_song
 import com.metrolist.shared.generated.resources.remove_download
 import com.metrolist.shared.generated.resources.removed_dislike
 import com.metrolist.shared.generated.resources.removed_download
+import com.metrolist.shared.generated.resources.share_to_story
 import com.metrolist.shared.generated.resources.sleep_timer
 import com.metrolist.shared.generated.resources.song_details
 import com.metrolist.shared.generated.resources.suggested_to_host
@@ -129,6 +131,7 @@ import com.metrolist.shared.ui.navigation.acceptsInput
 import com.metrolist.shared.ui.navigation.blockInput
 import com.metrolist.shared.ui.navigation.rememberNavigationMotion
 import com.metrolist.shared.ui.theme.ComponentShapes
+import com.metrolist.shared.utils.ShareUrls
 import com.metrolist.shared.utils.formatPlaybackSpeed
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import kotlinx.coroutines.launch
@@ -167,6 +170,16 @@ fun PlayerMenu(
     val dislikedText = stringResource(Res.string.disliked_song)
     val removedDislikeText = stringResource(Res.string.removed_dislike)
     val context = LocalContext.current
+    var showStoryDialog by remember { mutableStateOf(false) }
+    if (showStoryDialog && currentSong != null) {
+        ShareToStoryDialog(
+            title = songTitle,
+            artist = artistName,
+            coverArtUrl = thumbnail,
+            linkUrl = ShareUrls.song(currentSong.id),
+            onDismiss = { showStoryDialog = false },
+        )
+    }
     val coroutineScope = rememberCoroutineScope()
     val database: MusicDatabase = koinInject()
     val deleteUploadAction = currentSong?.toSongItem()?.let { rememberDeleteUploadAction(it, database, onDismiss) }
@@ -326,6 +339,21 @@ fun PlayerMenu(
 
                             if (extraActions.isNotEmpty()) {
                                 item { PlayerMenuActionGroup(actions = extraActions) }
+                            }
+
+                            if (currentSong != null) {
+                                item {
+                                    PlayerMenuActionGroup(
+                                        actions =
+                                            listOf(
+                                                PlayerMenuAction(
+                                                    icon = MetrolistIcons.Outlined.Share,
+                                                    title = stringResource(Res.string.share_to_story),
+                                                    onClick = { showStoryDialog = true },
+                                                ),
+                                            ),
+                                    )
+                                }
                             }
 
                             item {
