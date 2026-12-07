@@ -334,7 +334,9 @@ class MainActivity : ComponentActivity() {
                         )
                         ShakeToSendLogs()
                         sendToDeviceSongs?.let { songs ->
-                            SendToDeviceDialog(songs = songs, onDismiss = { sendToDeviceSongs = null })
+                            MetrolistTheme {
+                                SendToDeviceDialog(songs = songs, onDismiss = { sendToDeviceSongs = null })
+                            }
                         }
                     } else {
                         val tvDevice = remember { isAndroidTv() }
