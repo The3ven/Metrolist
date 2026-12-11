@@ -486,6 +486,12 @@ fun MetrolistApp(
         val appBackground = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surface
         val horizontalSystemBars = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
         val playerBackgroundOpaque = MaterialTheme.colorScheme.surfaceContainer.alpha == 1f
+        val deviceConnectContext = LocalContext.current
+        LaunchedEffect(Settings.shared.deviceConnectEnabled) {
+            if (Settings.shared.deviceConnectEnabled && AndroidDeviceConnect.canUseLocalNetwork(deviceConnectContext)) {
+                AndroidDeviceConnect.manager.restoreIfEnabled(deviceConnectContext.applicationContext)
+            }
+        }
         val deviceConnectState by AndroidDeviceConnect.manager.state.collectAsState()
         DeviceConnectPairingHost(
             state = deviceConnectState,
