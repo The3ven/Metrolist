@@ -191,6 +191,12 @@ class DeviceConnectManager
 
         // Keyed by connectionId for live links. Guarded by [stateMutex].
         private val connections = mutableMapOf<String, PeerSession>()
+
+        @Volatile private var lyrics: LyricsPayload? = null
+        private val _lyricsWanted = MutableStateFlow(false)
+
+        /** True while a connected peer shows lyrics, so nobody loads them for nothing. */
+        val lyricsWanted: StateFlow<Boolean> = _lyricsWanted.asStateFlow()
         private val pairStore = DevicePairStore(settings)
         private val pairStoreMutex = Mutex()
 
@@ -490,6 +496,17 @@ class DeviceConnectManager
                     connections.values.firstOrNull { it.device.id == deviceId && it.supportsPlayback() }
                 } ?: return false
             return session.queuePlayback(message)
+        }
+
+        /** Sends the current song's lyrics to connected peers that show them, now and when they reconnect. */
+        suspend fun shareLyrics(payload: LyricsPayload) {
+            lyrics = payload
+            stateMutex.withLock { connections.values.toList() }.forEach { it.sendLyrics() }
+        }
+
+        /** Caller holds stateMutex. */
+        private fun refreshLyricsWanted() {
+            _lyricsWanted.value = connections.values.any { it.supportsLyrics && !it.closing }
         }
 
         /** Shares a file with a paired, connected device (AirDrop-style song sharing). */
@@ -1288,6 +1305,11 @@ class DeviceConnectManager
             @Volatile private var intentionalClosure = false
 
             @Volatile private var playbackVersion = 0
+
+            @Volatile var supportsLyrics = false
+                private set
+            private val lyricsMutex = Mutex()
+            private var sentLyrics: LyricsPayload? = null
             private val playbackAssembler = DeviceConnectPlaybackAssembler()
             private val playbackReceiveMutex = Mutex()
             private var playbackTimeoutJob: Job? = null
@@ -1401,6 +1423,7 @@ class DeviceConnectManager
                     return
                 }
                 if (!isNewDeviceConnectSequence(wire.seq, lastInSeq)) {
+                    println("DEBUG dropped replayed/old frame type=$safeType seq=${wire.seq} last=$lastInSeq")
                     logWarn("$logTag dropped replayed/old frame (seq=${wire.seq}, last=$lastInSeq).")
                     return
                 }
@@ -1420,13 +1443,15 @@ class DeviceConnectManager
                     }
                 lastInSeq = wire.seq
                 lastReceivedAt = nowMs()
+                println("DEBUG recv type=$safeType state=${device.state} seq=${wire.seq}")
                 if (wire.type != DcMessageTypes.PLAYBACK && wire.type != DcMessageTypes.PING && wire.type != DcMessageTypes.PONG) {
                     logDebug("$logTag ← $safeType (enc, seq=${wire.seq})")
                 }
                 val payload =
                     try {
                         decodePayload(wire.type, payloadJson)
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        println("DEBUG decodePayload failed type=$safeType err=${e.message}")
                         protocolViolation("invalid $safeType payload")
                         return
                     }
@@ -1483,12 +1508,16 @@ class DeviceConnectManager
                     }
 
                     is PlaybackChunkPayload -> {
+                        println("DEBUG PAYLOAD PlaybackChunkPayload idx=${payload.index}")
                         onPlaybackChunk(payload)
                     }
 
                     is FileChunkPayload -> {
                         onFileChunk(payload)
                     }
+
+                    // Only displays use these; this app loads its own lyrics.
+                    is LyricsPayload -> {}
 
                     is PingPayload -> {
                         onPing(payload)
@@ -2124,7 +2153,11 @@ class DeviceConnectManager
             }
 
             private fun ensureSessionIdentityCurrent(): Boolean {
-                if (isCurrentDeviceConnectIdentity(identity, identityProvider())) return true
+                val current = identityProvider()
+                // Anonymous (code-paired) sessions don't depend on account identity; treat
+                // them as still current even if the underlying snapshot differs slightly.
+                if (identity.anonymous && current.anonymous) return true
+                if (isCurrentDeviceConnectIdentity(identity, current)) return true
                 logWarn("$logTag account identity changed during pairing; session was suspended.")
                 close()
                 scope.launch { refreshAccountIdentity() }
@@ -2213,6 +2246,8 @@ class DeviceConnectManager
                 }
                 stateMutex.withLock {
                     playbackVersion = payload.playbackVersion
+                    supportsLyrics = payload.supportsLyrics
+                    refreshLyricsWanted()
                     if (supportsPlayback()) {
                         playbackPeers.add(device.id)
                         remote.onPeerConnected(
@@ -2223,6 +2258,22 @@ class DeviceConnectManager
                     } else if (connections.values.none { it.device.id == device.id && it.supportsPlayback() }) {
                         playbackPeers.remove(device.id)
                         remote.onPeerDisconnected(device.id, intentional = true)
+                    }
+                }
+                sendLyrics()
+            }
+
+            /** Always sends the latest lyrics, so overlapping calls cannot leave an older song on the peer. */
+            suspend fun sendLyrics() {
+                if (!supportsLyrics) return
+                lyricsMutex.withLock {
+                    val latest = lyrics ?: return
+                    if (latest == sentLyrics) return
+                    try {
+                        if (sendPostAuthEncrypted(DcMessageTypes.LYRICS, latest)) sentLyrics = latest
+                    } catch (_: Exception) {
+                        close()
+                        currentCoroutineContext().ensureActive()
                     }
                 }
             }
@@ -2323,8 +2374,10 @@ class DeviceConnectManager
             }
 
             private suspend fun onPlaybackChunk(payload: PlaybackChunkPayload) {
+                println("DEBUG onPlaybackChunk called idx=${payload.index}/${payload.count}")
                 if (closing) return
                 if (!supportsPlayback()) {
+                    println("DEBUG onPlaybackChunk supportsPlayback false")
                     protocolViolation("playback before capability negotiation")
                     return
                 }
@@ -2356,7 +2409,10 @@ class DeviceConnectManager
                         }
                     }
                 if (message != null && supportsPlayback() && ensureSessionIdentityCurrent()) {
+                    println("DEBUG manager onMessage type=${message.type} peer=${device.id}")
                     remote.onMessage(device.id, message)
+                } else if (message != null) {
+                    println("DEBUG manager skip onMessage type=${message.type} supportsPlayback=${supportsPlayback()} identityCurrent=${ensureSessionIdentityCurrent()}")
                 }
             }
 
@@ -2514,6 +2570,7 @@ class DeviceConnectManager
                         discoveredEndpoints.failed(id, device.host, device.port)
                     }
                     connections.remove(connectionId)
+                    refreshLyricsWanted()
                     val connectedSession =
                         connections.values.firstOrNull {
                             it.device.id == id && it.device.state == PeerState.CONNECTED && !it.closing

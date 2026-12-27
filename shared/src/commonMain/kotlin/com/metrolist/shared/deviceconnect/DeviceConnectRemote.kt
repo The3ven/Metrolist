@@ -231,10 +231,12 @@ class DeviceConnectRemote(
     }
 
     fun localStateChanged(trackChanged: Boolean = false) {
+        println("DEBUG localStateChanged trackChanged=$trackChanged applying=$applying isActive=$isActive isFollowing=$isFollowing canonicalEmpty=${canonical?.playback?.queue?.displayedItems?.isEmpty()}")
         if (applying) return
         val generation = applyGeneration
         enqueue {
             if (generation == applyGeneration && isActive && !isFollowing && !applying) observeLocal(trackChanged)
+            else println("DEBUG localStateChanged skipped: gen=$generation applyGen=$applyGeneration isActive=$isActive isFollowing=$isFollowing applying=$applying")
         }
     }
 
@@ -307,8 +309,12 @@ class DeviceConnectRemote(
         peerId: String,
         message: DcSyncMessage,
     ) {
+        println("DEBUG remote onMessage peer=$peerId type=${message.type}")
         enqueue {
-            if (peerId !in peers) return@enqueue
+            if (peerId !in peers) {
+                println("DEBUG remote onMessage peer not in peers: $peerId")
+                return@enqueue
+            }
             when (message.type) {
                 DcSyncMessageType.ATTACH -> {
                     handleAttach(peerId, message.auto)
@@ -556,14 +562,21 @@ class DeviceConnectRemote(
         peerId: String,
         auto: Boolean,
     ) {
+        println("DEBUG handleAttach peer=$peerId auto=$auto portNull=${port == null} canonicalNull=${canonical == null} isFollowing=$isFollowing")
         if (isFollowing) return if (auto) Unit else sendError(peerId, DcSyncError.NOT_ALLOWED)
         if (transferBlocked()) return if (auto) Unit else sendError(peerId, DcSyncError.NOT_ALLOWED)
         if (canonical == null) {
             if (auto && port?.snapshot()?.let { it.playing && it.queue.displayedItems.isNotEmpty() } != true) return
+            if (port == null) {
+                println("DEBUG handleAttach: port is null")
+                sendError(peerId, DcSyncError.NOT_ALLOWED)
+                return
+            }
             if (!startTargetSessionFromLocal(peerId)) return
         }
         controllers += peerId
         publishState()
+        println("DEBUG handleAttach sending snapshot canonicalEmpty=${canonical?.playback?.queue?.displayedItems?.isEmpty()} sessionId=${canonical?.sessionId}")
         sendSnapshot(peerId)
     }
 
@@ -1015,7 +1028,14 @@ class DeviceConnectRemote(
     }
 
     private suspend fun sendSnapshot(peerId: String) {
-        snapshotMessage()?.let { sendChecked(peerId, it) }
+        try {
+            val msg = snapshotMessage()
+            println("DEBUG sendSnapshot peer=$peerId msgNull=${msg == null} type=${msg?.type}")
+            msg?.let { sendChecked(peerId, it) }
+            println("DEBUG sendSnapshot done")
+        } catch (e: Exception) {
+            println("DEBUG sendSnapshot exception: ${e.message}")
+        }
     }
 
     private suspend fun broadcastSnapshot() {
@@ -1070,7 +1090,9 @@ class DeviceConnectRemote(
         peerId: String,
         message: DcSyncMessage,
     ) {
-        if (!send(peerId, message)) _state.value = _state.value.copy(error = DcSyncError.UNAVAILABLE)
+        val ok = send(peerId, message)
+        println("DEBUG sendChecked type=${message.type} peer=$peerId ok=$ok")
+        if (!ok) _state.value = _state.value.copy(error = DcSyncError.UNAVAILABLE)
     }
 
     private suspend fun sendError(

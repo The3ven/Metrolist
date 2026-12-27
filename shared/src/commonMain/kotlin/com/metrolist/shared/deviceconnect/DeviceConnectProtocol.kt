@@ -31,6 +31,7 @@ object DcMessageTypes {
     const val DEVICE_INFO = "device_info"
     const val PLAYBACK = "playback"
     const val FILE = "file"
+    const val LYRICS = "lyrics"
     const val PING = "ping"
     const val PONG = "pong"
     const val BYE = "bye"
@@ -46,6 +47,7 @@ object DcMessageTypes {
             DEVICE_INFO,
             PLAYBACK,
             FILE,
+            LYRICS,
             PING,
             PONG,
             BYE,
@@ -127,6 +129,7 @@ data class DeviceInfoPayload(
     val playbackVersion: Int = 0,
     val supportsPlaybackClock: Boolean = false,
     val supportsPlaybackPitch: Boolean = false,
+    val supportsLyrics: Boolean = false,
     val deviceType: String = DeviceConnectDeviceType.UNKNOWN.wireName,
 )
 
@@ -154,6 +157,18 @@ data class FileChunkPayload(
     val count: Int,
     val totalBytes: Int,
     val data: String,
+)
+
+/**
+ * Timed lyrics of one song, sent only to peers that advertise [DeviceInfoPayload.supportsLyrics].
+ * Line n of [text] (separated by newlines) starts at [times] n in playback milliseconds; an empty
+ * line is an instrumental break. No lines at all means the song has no timed lyrics (yet).
+ */
+@Serializable
+data class LyricsPayload(
+    val songId: String,
+    val times: List<Long> = emptyList(),
+    val text: String = "",
 )
 
 @Serializable
@@ -192,6 +207,7 @@ fun decodePayload(
         DcMessageTypes.DEVICE_INFO -> DcJson.decodeFromString<DeviceInfoPayload>(json)
         DcMessageTypes.PLAYBACK -> DcJson.decodeFromString<PlaybackChunkPayload>(json)
         DcMessageTypes.FILE -> DcJson.decodeFromString<FileChunkPayload>(json)
+        DcMessageTypes.LYRICS -> DcJson.decodeFromString<LyricsPayload>(json)
         DcMessageTypes.PING -> DcJson.decodeFromString<PingPayload>(json)
         DcMessageTypes.PONG -> DcJson.decodeFromString<PongPayload>(json)
         DcMessageTypes.BYE -> DcJson.decodeFromString<ByePayload>(json)

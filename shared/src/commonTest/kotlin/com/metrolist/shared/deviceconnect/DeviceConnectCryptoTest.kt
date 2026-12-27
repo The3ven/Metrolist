@@ -661,6 +661,7 @@ class DeviceConnectCryptoTest {
                 DeviceConnectDeviceType.ANDROID_AUTO to "android_auto",
                 DeviceConnectDeviceType.WEAR_OS to "wear_os",
                 DeviceConnectDeviceType.IOS to "ios",
+                DeviceConnectDeviceType.MINI_DISPLAY to "mini_display",
                 DeviceConnectDeviceType.UNKNOWN to "unknown",
             )
 

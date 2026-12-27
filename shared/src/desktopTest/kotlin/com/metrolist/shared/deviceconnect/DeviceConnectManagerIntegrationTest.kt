@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -400,6 +401,32 @@ class DeviceConnectManagerIntegrationTest {
                 assertFalse(left.sendPlayback(RIGHT_ID, message))
             } finally {
                 release(left, right)
+            }
+        }
+
+    @Test
+    fun lyricsGoOnlyToPeersThatShowThemAndArriveAfterConnecting() =
+        runBlocking {
+            for (showsLyrics in listOf(true, false)) {
+                val left = manager(Settings(MapSettings()), ::anonymousIdentity, LEFT_INFO)
+                val right = manager(Settings(MapSettings()), ::anonymousIdentity, RIGHT_INFO.copy(supportsLyrics = showsLyrics))
+                try {
+                    left.shareLyrics(LyricsPayload("first", listOf(1_000L), "line"))
+                    val link = pairAndAwaitPlaybackLink(left, right)
+                    val count = { link.sentFrames.count { it.type == DcMessageTypes.LYRICS } }
+                    assertEquals(showsLyrics, left.lyricsWanted.value)
+                    assertFalse(right.lyricsWanted.value)
+                    if (showsLyrics) withTimeout(TEST_TIMEOUT_MS.milliseconds) { while (count() < 1) delay(5.milliseconds) }
+                    left.shareLyrics(LyricsPayload("second"))
+                    left.shareLyrics(LyricsPayload("second"))
+                    assertEquals(if (showsLyrics) 2 else 0, count())
+                    link.awaitProcessed { left.sendPlayback(RIGHT_ID, DcSyncMessage(DcSyncMessageType.UPDATE)) }
+                    assertTrue(right.isConnectedTo(LEFT_ID))
+                    link.left.close()
+                    withTimeout(TEST_TIMEOUT_MS.milliseconds) { left.lyricsWanted.first { !it } }
+                } finally {
+                    release(left, right)
+                }
             }
         }
 

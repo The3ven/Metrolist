@@ -59,6 +59,7 @@ import com.metrolist.android.cast.AndroidMdnsCastDiscovery
 import com.metrolist.android.constants.MediaSessionConstants
 import com.metrolist.android.data.PlayHistoryRepository
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
+import com.metrolist.android.deviceconnect.feedDeviceConnectLyrics
 import com.metrolist.android.listentogether.AndroidListenTogetherManager
 import com.metrolist.android.models.PersistPlayerState
 import com.metrolist.android.models.PlaybackPersistenceWriter
@@ -729,6 +730,7 @@ class MusicService :
                 onQueueCleared = ::clearPersistedPlaybackState,
                 onDiscordUpdate = ::syncDiscordState,
             )
+        AndroidDeviceConnect.manager.remote.attach(syncPlayback.port)
         sleepTimerController =
             SleepTimerController(
                 scope = serviceScope,
@@ -1345,13 +1347,25 @@ class MusicService :
 
     private fun observePlaybackEvents() {
         serviceScope.launch {
+            feedDeviceConnectLyrics(
+                manager = AndroidDeviceConnect.manager,
+                repository = getKoin().get(),
+                dao = database.dao(),
+                currentSong = player.currentSong,
+                durationMs = { player.duration.value },
+            )
+        }
+        serviceScope.launch {
             combine(
                 player.isPlaying,
                 player.wantsPlaybackState,
                 player.playbackStateFlow,
                 player.currentSong,
                 player.duration,
-            ) { _, _, _, _, _ -> Unit }.collect { AndroidDeviceConnect.manager.remote.localStateChanged() }
+            ) { _, _, _, _, _ -> Unit }.collect {
+                println("DEBUG MusicService localStateChanged triggered")
+                AndroidDeviceConnect.manager.remote.localStateChanged()
+            }
         }
         serviceScope.launch {
             merge(

@@ -1968,6 +1968,7 @@
     <string name="device_connect_device_type_android_auto">Android Auto</string>
     <string name="device_connect_device_type_wear_os">Wear OS</string>
     <string name="device_connect_device_type_ios">iOS</string>
+    <string name="device_connect_device_type_mini_display">Mini display</string>
     <string name="device_connect_device_type_unknown">Unknown device</string>
     <string name="device_connect_device_type_and_model">%1$s · %2$s</string>
     <string name="device_connect_picker_title">Connect to a device</string>

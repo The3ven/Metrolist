@@ -19,6 +19,7 @@ enum class DeviceConnectDeviceType(
     ANDROID_AUTO("android_auto"),
     WEAR_OS("wear_os"),
     IOS("ios"),
+    MINI_DISPLAY("mini_display"),
     UNKNOWN("unknown"),
     ;
 

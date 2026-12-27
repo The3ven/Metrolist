@@ -15,6 +15,7 @@ import com.metrolist.shared.generated.resources.device_connect_device_type_andro
 import com.metrolist.shared.generated.resources.device_connect_device_type_android_phone
 import com.metrolist.shared.generated.resources.device_connect_device_type_desktop
 import com.metrolist.shared.generated.resources.device_connect_device_type_ios
+import com.metrolist.shared.generated.resources.device_connect_device_type_mini_display
 import com.metrolist.shared.generated.resources.device_connect_device_type_unknown
 import com.metrolist.shared.generated.resources.device_connect_device_type_wear_os
 import com.metrolist.shared.generated.resources.device_connect_sync_conflict
@@ -39,6 +40,7 @@ fun deviceConnectDeviceMetadata(
                 DeviceConnectDeviceType.ANDROID_AUTO -> Res.string.device_connect_device_type_android_auto
                 DeviceConnectDeviceType.WEAR_OS -> Res.string.device_connect_device_type_wear_os
                 DeviceConnectDeviceType.IOS -> Res.string.device_connect_device_type_ios
+                DeviceConnectDeviceType.MINI_DISPLAY -> Res.string.device_connect_device_type_mini_display
                 DeviceConnectDeviceType.UNKNOWN -> Res.string.device_connect_device_type_unknown
             },
         )
