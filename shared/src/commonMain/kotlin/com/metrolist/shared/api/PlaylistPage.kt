@@ -4,6 +4,7 @@ import com.metrolist.innertubex.InnerTube
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.AlbumPage
 import com.metrolist.shared.model.AlbumTiny
+import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
 import kotlinx.coroutines.sync.Mutex
@@ -25,9 +26,20 @@ data class PlaylistPage internal constructor(
     val isOffline: Boolean = false,
     internal val continuation: PlaylistContinuation = PlaylistContinuation(),
     internal val membershipSnapshot: YouTubePlaylistMembership.Snapshot? = null,
+    // Set only for a browse whose response carried a playlist header, unlike the display header in sections.
+    internal val hasPlaylistHeader: Boolean = false,
 ) {
     val hasMore: Boolean get() = pending.isNotEmpty()
     val songs: List<SongItem> = sections.playlistSongs()
+
+    // Mix continuations keep generating songs and never end, so the loaded pages are the whole mix.
+    internal val isEndlessMix: Boolean
+        get() =
+            sections["header"]
+                ?.filterIsInstance<PlaylistItem>()
+                ?.firstOrNull()
+                ?.id
+                ?.isMixPlaylistId() == true
 }
 
 internal fun PlaylistPage.withAlbumMetadata(): PlaylistPage {

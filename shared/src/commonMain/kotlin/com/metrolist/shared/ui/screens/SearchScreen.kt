@@ -31,7 +31,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -41,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SearchBarValue
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSearchBarState
@@ -75,18 +75,29 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.playlist_unavailable
 import com.metrolist.shared.generated.resources.remove_recent_search_action
 import com.metrolist.shared.model.AlbumItem
+import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
+import com.metrolist.shared.playback.fromPlaylist
+import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.ui.LocalIsTv
+import com.metrolist.shared.ui.components.DropdownMenu
+import com.metrolist.shared.ui.components.focusOutline
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.menu.loadMediaItemSongs
 import com.metrolist.shared.ui.navigation.AdaptiveWidthBreakpoint
 import com.metrolist.shared.ui.navigation.ContentMaxWidth
 import com.metrolist.shared.ui.navigation.widthBreakpoint
+import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.tv.tvFocusHighlight
 import com.metrolist.shared.viewmodels.SearchViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
 data class SearchScreenText(
@@ -96,6 +107,26 @@ data class SearchScreenText(
     val clear: String,
     val microphoneContentDescription: String,
 )
+
+@Composable
+fun searchPlaylistPlayer(
+    scope: CoroutineScope,
+    snackbar: SnackbarHostState,
+): (PlaylistItem) -> Unit {
+    val playback = LocalPlaybackController.current
+    return { playlist ->
+        val generation = playback.reserveExplicitPlaybackGeneration()
+        scope.launch {
+            val songs = BlockedContent.filterPlayableSongs(loadMediaItemSongs(playlist)).fromPlaylist(playlist.id)
+            if (generation != playback.explicitPlaybackGeneration) return@launch
+            if (songs.isEmpty()) {
+                snackbar.showSnackbar(getString(Res.string.playlist_unavailable))
+            } else {
+                playback.playQueueAtGeneration(generation, songs, queueTitle = playlist.title)
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,6 +139,7 @@ fun SearchScreen(
     onItemClick: (YTItem) -> Unit,
     onVideoItemClick: (YTItem) -> Unit = onItemClick,
     onItemLongClick: (YTItem) -> Unit,
+    onPlaylistPlay: (PlaylistItem) -> Unit,
     onSongSave: (SongItem) -> Unit,
     onHistoryItemClick: (String) -> Unit,
     onHistoryItemInsert: (String) -> Unit,
@@ -123,7 +155,6 @@ fun SearchScreen(
     currentSongId: String? = null,
     isPlaying: Boolean = false,
     onArtistClick: ((String) -> Unit)? = null,
-    onAlbumClick: ((String) -> Unit)? = null,
     onShuffleClick: (YTItem) -> Unit = {},
     onMixClick: (YTItem) -> Unit = {},
     itemContainer: @Composable (YTItem, @Composable () -> Unit) -> Unit = { _, content -> content() },
@@ -191,6 +222,7 @@ fun SearchScreen(
                         onVideoItemClick(it)
                     },
                     onItemLongClick = onItemLongClick,
+                    onPlaylistPlay = onPlaylistPlay,
                     onSongSave = onSongSave,
                     onHistoryItemClick = {
                         dismissKeyboard()
@@ -207,7 +239,6 @@ fun SearchScreen(
                     currentSongId = currentSongId,
                     isPlaying = isPlaying,
                     onArtistClick = onArtistClick,
-                    onAlbumClick = onAlbumClick,
                     onShuffleClick = onShuffleClick,
                     onMixClick = onMixClick,
                     itemContainer = itemContainer,
@@ -269,7 +300,7 @@ fun SearchBar(
     BoxWithConstraints(
         modifier =
             modifier
-                .padding(horizontal = 16.dp, vertical = 2.dp),
+                .padding(horizontal = 16.dp, vertical = if (isTv) 12.dp else 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         val isWide = maxWidth > 480.dp
@@ -345,7 +376,8 @@ fun SearchBar(
                     Modifier
                         .fillMaxWidth()
                         .height(barHeight)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                        .focusOutline(CircleShape, focused = isFocused),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
@@ -382,7 +414,6 @@ fun SearchBar(
                                 .weight(1f)
                                 .height(barHeight)
                                 .focusRequester(focusRequester)
-                                .tvFocusHighlight(scale = 1f)
                                 .onFocusChanged {
                                     isFocused = it.isFocused
                                     if (!it.isFocused) tvKeyboardRequested = false

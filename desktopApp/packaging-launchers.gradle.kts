@@ -2,8 +2,18 @@ import groovy.json.JsonOutput
 import org.gradle.api.tasks.bundling.Zip
 import java.io.File
 import java.nio.file.Files
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 val appVersion = providers.gradleProperty("appVersion").get()
+val linuxAppId = extra["linuxAppId"] as String
+val linuxAppName = if (linuxAppId.endsWith(".nightly")) "Metrolist (nightly)" else "Metrolist"
+
+// Metrolist Manager installs a portable ZIP only when this matches its own architecture.
+val windowsManifestArchitecture =
+    providers.gradleProperty("metrolist.desktop.arch").orElse(System.getProperty("os.arch")).get().lowercase().let {
+        if (it.contains("aarch64") || it.contains("arm64")) "aarch64" else "x86_64"
+    }
 
 tasks.register("createAppImageLocal") {
     group = "distribution"
@@ -16,6 +26,7 @@ tasks.register("createAppImageLocal") {
     val packageAppDir = file("${layout.buildDirectory.get()}/compose/binaries/main-release/app/Metrolist")
     val appDir = file("${layout.buildDirectory.get()}/appimage/Metrolist.AppDir")
     val outFile = rootProject.file("dist/Metrolist.AppImage")
+    val updateInformation = providers.environmentVariable("METROLIST_APPIMAGE_UPDATE_INFORMATION").orNull
 
     doFirst {
         toolsDir.mkdirs()
@@ -39,21 +50,37 @@ tasks.register("createAppImageLocal") {
             .forEach { source -> File(appDir, source.relativeTo(packageAppDir).path).setExecutable(true, false) }
 
         // Compose desktop files can omit the AudioVideo category.
-        val desktopFile = file("${appDir.absolutePath}/Metrolist.desktop")
+        // AppStream validation requires the desktop file and metainfo to be named after the component ID.
+        val desktopFile = file("${appDir.absolutePath}/usr/share/applications/$linuxAppId.desktop")
         desktopFile.parentFile.mkdirs()
         desktopFile.writeText(
             """
 [Desktop Entry]
 Type=Application
-Name=Metrolist
+Name=$linuxAppName
 Exec=Metrolist %u
 Icon=Metrolist
-StartupWMClass=Metrolist
+StartupWMClass=$linuxAppId
 Comment=Metrolist music client
 Categories=AudioVideo;Player;
 Terminal=false
 MimeType=x-scheme-handler/metrolist;x-scheme-handler/metrolist-auth;
             """.trimIndent(),
+        )
+        Files.createSymbolicLink(
+            file("${appDir.absolutePath}/$linuxAppId.desktop").toPath(),
+            File("usr/share/applications/$linuxAppId.desktop").toPath(),
+        )
+        val metainfoFile = file("${appDir.absolutePath}/usr/share/metainfo/$linuxAppId.metainfo.xml")
+        metainfoFile.parentFile.mkdirs()
+        metainfoFile.writeText(
+            rootProject
+                .file("flatpak/com.metrolist.desktop.metainfo.xml")
+                .readText()
+                .replace("com.metrolist.desktop", linuxAppId)
+                .replace("<name>Metrolist</name>", "<name>$linuxAppName</name>")
+                .replace("@VERSION@", appVersion)
+                .replace("@DATE@", LocalDate.now(ZoneOffset.UTC).toString()),
         )
 
         val appRunFile = file("${appDir.absolutePath}/AppRun")
@@ -79,8 +106,29 @@ MimeType=x-scheme-handler/metrolist;x-scheme-handler/metrolist-auth;
     }
 
     doLast {
+        val updateArguments =
+            updateInformation?.takeIf { it.isNotBlank() }?.let { listOf("--updateinformation", it) }.orEmpty()
         val processBuilder =
-            ProcessBuilder(appImageTool.absolutePath, "--appimage-extract-and-run", appDir.absolutePath, outFile.absolutePath)
+            ProcessBuilder(
+                listOf(
+                    appImageTool.absolutePath,
+                    "--appimage-extract-and-run",
+                    // appimagetool derives the metainfo name by rewriting ".desktop" inside the ID, so its lookup never matches.
+                    "--no-appstream",
+                    "--comp",
+                    "zstd",
+                    "--mksquashfs-opt",
+                    "-b",
+                    "--mksquashfs-opt",
+                    "1048576",
+                    "--mksquashfs-opt",
+                    "-Xcompression-level",
+                    "--mksquashfs-opt",
+                    "19",
+                ) + updateArguments + listOf(appDir.absolutePath, outFile.absolutePath),
+            )
+        // appimagetool writes its zsync to the working directory.
+        processBuilder.directory(outFile.parentFile)
         processBuilder.environment().remove("SOURCE_DATE_EPOCH")
         val process = processBuilder.inheritIO().start()
 
@@ -88,6 +136,8 @@ MimeType=x-scheme-handler/metrolist;x-scheme-handler/metrolist-auth;
         if (exitCode != 0) {
             throw GradleException("appimagetool failed with exit code $exitCode")
         }
+        // The zsync names the unpublished file; releases regenerate it for the published name.
+        File("${outFile.absolutePath}.zsync").delete()
 
         outFile.setExecutable(true, false)
     }
@@ -186,8 +236,17 @@ fi
 # Prevent AWT from reparenting (needed for some tiling WMs)
 export _JAVA_AWT_WM_NONREPARENTING="${_JAVA_AWT_WM_NONREPARENTING:-1}"
 
+# Under X11, GTK serves tray/theme helpers and software WebViews; skip GTK GLX/LLVM initialization.
+if [ "${GDK_BACKEND:-}" = "x11" ] && {
+    [ "$has_wayland" = "0" ] ||
+        [ "${METROLIST_USE_WAYLAND:-}" = "0" ] ||
+        [ "${METROLIST_USE_WAKEFIELD:-}" = "0" ]
+}; then
+    export GDK_GL="${GDK_GL:-disable}"
+fi
+
 # Limit glibc malloc arenas to reduce memory fragmentation
-export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 # Return large freed native buffers to the OS rather than retaining them in malloc arenas.
 export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-131072}"
 
@@ -197,8 +256,9 @@ export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
 export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
 
 # ── Cursor theme / size detection ────────────────────────────────────────────
-# Skip discovery if coreutils timeout is unavailable; never block startup indefinitely.
+# Skip discovery if the tool or coreutils timeout is unavailable; never block startup indefinitely.
 probe_cursor() {
+    command -v "$1" >/dev/null 2>&1 || return 1
     command -v timeout >/dev/null 2>&1 || return 1
     timeout --kill-after=1s 2s "$@" 2>/dev/null
 }
@@ -265,6 +325,66 @@ export METROLIST_JVM_ERROR_FILE
 
 # ── Launch ───────────────────────────────────────────────────────────────────
 DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export METROLIST_DESKTOP_LAUNCHER="$DIR/Metrolist"
+# Supervise Wayland so Java exceptions and native process failures can retry once through XWayland.
+if [ "$has_wayland" = "1" ] && [ "${METROLIST_USE_WAYLAND:-}" != "0" ] &&
+    [ "${METROLIST_USE_WAKEFIELD:-}" != "0" ] &&
+    { [ -n "${DISPLAY:-}" ] || [ -f "${XDG_RUNTIME_DIR:-}/x11-display" ]; }; then
+    attempt_file="$(mktemp "${TMPDIR:-/tmp}/metrolist-wayland.XXXXXX")" || exec "$DIR/Metrolist.bin" "$@"
+    export METROLIST_WAYLAND_SUPERVISOR_PID="$$"
+    export METROLIST_WAYLAND_ATTEMPT_FILE="$attempt_file"
+    trap 'rm -f -- "$attempt_file"' EXIT
+    (
+        # Reset SIGINT for the background process and its restarts. Ubuntu ships GNU env as gnuenv.
+        for env_cmd in env gnuenv; do
+            if "$env_cmd" --default-signal=INT true 2>/dev/null; then
+                exec "$env_cmd" --default-signal=INT sh -c 'exec "$@"' metrolist-launch "$DIR/Metrolist.bin" "$@"
+            fi
+        done
+        trap - INT
+        exec "$DIR/Metrolist.bin" "$@"
+    ) &
+    child=$!
+    trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 143' TERM
+    trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 130' INT
+    trap 'kill -HUP "$child" 2>/dev/null; wait "$child"; exit 129' HUP
+    wait "$child"
+    status=$?
+    case "$status" in 129|130|137|143) exit "$status" ;; esac
+    if [ "$status" -ne 0 ] && [ -s "$attempt_file" ]; then
+        printf '%s\n' 'Metrolist Wayland failed, retrying with XWayland' >&2
+        export METROLIST_WAYLAND_FALLBACK="${METROLIST_USE_WAYLAND-}"
+        export METROLIST_USE_WAYLAND=0 GDK_BACKEND=x11
+        export GDK_GL="${GDK_GL:-disable}"
+        unset METROLIST_WAYLAND_SUPERVISOR_PID METROLIST_WAYLAND_ATTEMPT_FILE
+        rm -f -- "$attempt_file"
+        trap - EXIT TERM INT HUP
+        exec "$DIR/Metrolist.bin" "$@"
+    fi
+    exit "$status"
+fi
+# Without X11 nothing can replace Wayland, so a helper shows a message if the app dies while opening its window.
+# The app keeps this process ID, because Flatpak permissions name its tray item by PID.
+if [ "$has_wayland" = "1" ] && [ "${METROLIST_USE_WAYLAND:-}" != "0" ] && [ "${METROLIST_USE_WAKEFIELD:-}" != "0" ]; then
+    status_pipe="$(mktemp -u "${TMPDIR:-/tmp}/metrolist-window.XXXXXX")"
+    if mkfifo -m 600 "$status_pipe" 2>/dev/null; then
+        export METROLIST_WAYLAND_STATUS_PIPE="$status_pipe"
+        exec 9<>"$status_pipe"
+        (
+            exec 8<"$status_pipe" 9>&-
+            state=
+            while IFS= read -r line <&8; do
+                state="$line"
+                [ "$state" = opening ] || break
+            done
+            rm -f -- "$status_pipe"
+            [ "$state" = opening ] || exit 0
+            unset METROLIST_WAYLAND_STATUS_PIPE
+            export GDK_BACKEND=wayland
+            exec "$DIR/Metrolist.bin" --wayland-failed </dev/null 8<&-
+        ) &
+    fi
+fi
 exec "$DIR/Metrolist.bin" "$@"
                 """.trimIndent(),
         )
@@ -286,9 +406,11 @@ fun registerWindowsPortableArchive(
 ) {
     val manifestFile = layout.buildDirectory.file("windows-portable/$buildType/install-manifest.json")
     val manifestVersion = appVersion
+    val manifestArchitecture = windowsManifestArchitecture
     val generateManifest =
         tasks.register("generate${buildType}WindowsInstallManifest") {
             inputs.property("version", manifestVersion)
+            inputs.property("architecture", manifestArchitecture)
             outputs.file(manifestFile)
             doLast {
                 val output = manifestFile.get().asFile
@@ -299,7 +421,7 @@ fun registerWindowsPortableArchive(
                         "appId" to "com.metrolist.desktop",
                         "version" to manifestVersion,
                         "platform" to "windows",
-                        "architecture" to "x86_64",
+                        "architecture" to manifestArchitecture,
                         "launcher" to "Metrolist.exe",
                     )
                 output.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)) + "\n")

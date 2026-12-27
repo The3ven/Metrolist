@@ -160,6 +160,13 @@ data class FileChunkPayload(
 )
 
 /**
+ * Released version 5 peers all advertise both capabilities, so playback has one protocol path.
+ * Mini displays only read playback and ignore pitch, so they connect without it.
+ */
+internal fun negotiatedPlaybackVersion(info: DeviceInfoPayload): Int =
+    info.playbackVersion.takeIf { info.supportsPlaybackClock && (info.supportsPlaybackPitch || info.supportsLyrics) } ?: 0
+
+/**
  * Timed lyrics of one song, sent only to peers that advertise [DeviceInfoPayload.supportsLyrics].
  * Line n of [text] (separated by newlines) starts at [times] n in playback milliseconds; an empty
  * line is an instrumental break. No lines at all means the song has no timed lyrics (yet).

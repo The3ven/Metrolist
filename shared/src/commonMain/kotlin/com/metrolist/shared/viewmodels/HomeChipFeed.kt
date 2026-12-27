@@ -35,7 +35,7 @@ class HomePaginationTrigger {
         val ready =
             nearEnd && !state.isLoading && !state.isRefreshing && !state.isRestoringCache && !state.isRevalidating &&
                 !state.isContentLoading && !state.isAllContentPending && !state.isLoadingMore && !state.loadMoreError
-        return shouldLoad(state.homePaginationKey.takeIf { ready }, scrollRevision, state.isLoadingMore)
+        return shouldLoad(if (ready) state.homePaginationKey else null, scrollRevision, state.isLoadingMore)
     }
 
     fun shouldLoad(
@@ -75,6 +75,9 @@ val HomeUiState.homePaginationKey: HomePaginationKey?
 
 internal fun HomeUiState.withoutChipFeeds(): HomeUiState =
     copy(chipFeeds = emptyList(), usedHomeChips = emptyList(), chipFeedGeneration = chipFeedGeneration + 1)
+
+/** Lets the cancelled page load again without removing the feeds already shown. */
+internal fun HomeUiState.withPaginationRearmed(): HomeUiState = copy(chipFeedGeneration = chipFeedGeneration + 1)
 
 internal fun HomeUiState.withChipFeed(
     chip: Chip,

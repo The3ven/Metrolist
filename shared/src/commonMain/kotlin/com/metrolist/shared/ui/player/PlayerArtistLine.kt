@@ -1,10 +1,14 @@
 package com.metrolist.shared.ui.player
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.MarqueeDefaults
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,16 +52,19 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.unknown_artist
 import com.metrolist.shared.generated.resources.view_artist
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.settings.displayName
+import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.CollectionPreviews
+import com.metrolist.shared.ui.components.ExplicitBadge
 import com.metrolist.shared.ui.components.LocalVisualWorkActive
 import com.metrolist.shared.ui.components.animateMarquee
-import com.metrolist.shared.utils.isDesktop
+import com.metrolist.shared.ui.tv.tvLinkContentColor
+import com.metrolist.shared.ui.tv.tvLinkHighlight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
@@ -115,6 +122,48 @@ fun PlayerArtistLine(
     iterations: Int = 1,
     initialDelayMillis: Int = 3000,
     fallbackText: String = stringResource(Res.string.unknown_artist),
+    isExplicit: Boolean = false,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isExplicit) {
+            val badgeModifier =
+                if (style.fontSize.isSp) {
+                    Modifier.size(with(LocalDensity.current) { style.fontSize.toDp() })
+                } else {
+                    Modifier
+                }
+            ExplicitBadge(badgeModifier, tint = color)
+            if (!artists.isNullOrEmpty() || (artists == null && fallbackText.isNotEmpty())) {
+                Spacer(Modifier.width(4.dp))
+            }
+        }
+        ArtistMarquee(
+            artists = artists,
+            onNavigateToArtist = onNavigateToArtist,
+            style = style,
+            color = color,
+            iterations = iterations,
+            initialDelayMillis = initialDelayMillis,
+            fallbackText = fallbackText,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
+@Composable
+private fun ArtistMarquee(
+    artists: List<ArtistTiny>?,
+    onNavigateToArtist: (String) -> Unit,
+    style: TextStyle,
+    color: Color,
+    iterations: Int,
+    initialDelayMillis: Int,
+    fallbackText: String,
+    modifier: Modifier,
 ) {
     var contentWidth by remember { mutableIntStateOf(0) }
     var containerWidth by remember { mutableIntStateOf(0) }
@@ -123,39 +172,48 @@ fun PlayerArtistLine(
     val artistBounds = remember(artists, layoutDirection) { mutableStateMapOf<Int, IntRect>() }
     var focusedArtist by remember { mutableStateOf<Int?>(null) }
     val focusedBounds = focusedArtist?.let(artistBounds::get)
-    val active =
-        if (isDesktop) {
-            val visible by LocalVisualWorkActive.current.collectAsState()
-            val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-            visible && lifecycle.isAtLeast(Lifecycle.State.STARTED)
-        } else {
-            true
-        }
+    val visible by LocalVisualWorkActive.current.collectAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pixelsPerSecond = with(LocalDensity.current) { 30.dp.toPx() }
-    LaunchedEffect(contentWidth, containerWidth, iterations, initialDelayMillis, pixelsPerSecond, focusedArtist, focusedBounds, active) {
-        if (!active) {
+    LaunchedEffect(
+        contentWidth,
+        containerWidth,
+        iterations,
+        initialDelayMillis,
+        pixelsPerSecond,
+        focusedArtist,
+        focusedBounds,
+        visible,
+        lifecycle,
+    ) {
+        if (!visible) {
             offset.snapTo(0f)
             return@LaunchedEffect
         }
-        if (focusedArtist != null) {
-            focusedBounds?.let { offset.animateTo(artistMarqueeFocusOffset(offset.value, it, containerWidth)) }
-            return@LaunchedEffect
-        }
-        offset.snapTo(0f)
-        val cycle = artistMarqueeCycle(contentWidth, containerWidth, pixelsPerSecond)
-        if (iterations <= 0 || cycle == null) return@LaunchedEffect
-        withContext(ArtistMarqueeDurationScale) {
-            try {
-                repeat(iterations) { index ->
-                    delay(if (index == 0) initialDelayMillis.toLong() else MarqueeDefaults.RepeatDelayMillis.toLong())
-                    offset.animateMarquee(cycle.distance, cycle.durationMillis)
-                    offset.snapTo(0f)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (focusedArtist != null) {
+                focusedBounds?.let { offset.animateTo(artistMarqueeFocusOffset(offset.value, it, containerWidth)) }
+                return@repeatOnLifecycle
+            }
+            offset.snapTo(0f)
+            val cycle = artistMarqueeCycle(contentWidth, containerWidth, pixelsPerSecond)
+            if (iterations <= 0 || cycle == null) return@repeatOnLifecycle
+            withContext(ArtistMarqueeDurationScale) {
+                try {
+                    repeat(iterations) { index ->
+                        delay(if (index == 0) initialDelayMillis.toLong() else MarqueeDefaults.RepeatDelayMillis.toLong())
+                        offset.animateMarquee(cycle.distance, cycle.durationMillis)
+                        offset.snapTo(0f)
+                    }
+                } finally {
+                    if (focusedArtist == null) offset.snapTo(0f)
                 }
-            } finally {
-                if (focusedArtist == null) offset.snapTo(0f)
             }
         }
     }
+    val isTv = LocalIsTv.current
+    val focusedLinkColor = tvLinkContentColor(color)
+    val linkIndication = if (isTv) null else LocalIndication.current
     val viewArtistLabel = stringResource(Res.string.view_artist)
     val configuration = LocalViewConfiguration.current
     val linkConfiguration =
@@ -171,7 +229,6 @@ fun PlayerArtistLine(
                 repeat(2) { copy ->
                     Row(
                         modifier = if (copy == 0) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() },
-                        horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (artists.isNullOrEmpty()) {
@@ -180,10 +237,11 @@ fun PlayerArtistLine(
                             artists.forEachIndexed { index, artist ->
                                 if (index > 0) Text(", ", style = style, color = color, maxLines = 1, softWrap = false)
                                 val id = artist.id
+                                val tvFocused = isTv && copy == 0 && focusedArtist == index
                                 Text(
                                     text = artist.displayName,
                                     style = style,
-                                    color = color,
+                                    color = if (tvFocused) focusedLinkColor else color,
                                     maxLines = 1,
                                     softWrap = false,
                                     modifier =
@@ -212,8 +270,18 @@ fun PlayerArtistLine(
                                                             }
                                                         artistBounds[index] = IntRect(start, 0, start + it.size.width, it.size.height)
                                                     }
-                                                }.focusedPlayerBorder(RoundedCornerShape(10.dp))
-                                                .clickable(role = Role.Button, onClickLabel = viewArtistLabel) {
+                                                }.then(
+                                                    if (isTv) {
+                                                        Modifier.tvLinkHighlight(tvFocused, color)
+                                                    } else {
+                                                        Modifier.focusedPlayerBorder(RoundedCornerShape(10.dp))
+                                                    },
+                                                ).clickable(
+                                                    interactionSource = null,
+                                                    indication = linkIndication,
+                                                    role = Role.Button,
+                                                    onClickLabel = viewArtistLabel,
+                                                ) {
                                                     CollectionPreviews.record(artist)
                                                     onNavigateToArtist(id)
                                                 }

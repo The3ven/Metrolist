@@ -5,7 +5,7 @@ recipe_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 test_dir="$(mktemp -d)"
 trap 'rm -rf "$test_dir"' EXIT
 
-mkdir -p "$test_dir/project/aur" "$test_dir/sources/metrolist-kmp" "$test_dir/package"
+mkdir -p "$test_dir/project/aur" "$test_dir/sources/metrolist" "$test_dir/package"
 cp "$recipe_dir/PKGBUILD" "$test_dir/project/aur/"
 touch "$test_dir/project/settings.gradle.kts" "$test_dir/project/gradlew"
 chmod +x "$test_dir/project/gradlew"
@@ -48,12 +48,12 @@ package
 [[ -x "$pkgdir/opt/metrolist/bin/Metrolist" ]]
 [[ "$(readlink "$pkgdir/usr/bin/metrolist")" == /opt/metrolist/bin/Metrolist ]]
 cmp "$test_dir/project/LICENSE" "$pkgdir/usr/share/licenses/metrolist-git/LICENSE"
-cmp "$srcdir/metrolist.desktop" "$pkgdir/usr/share/applications/Metrolist.desktop"
+cmp "$srcdir/metrolist.desktop" "$pkgdir/usr/share/applications/com.metrolist.desktop.desktop"
 cmp "$test_dir/project/desktopApp/src/desktopMain/resources/logo.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/metrolist.png"
 
 rm "$test_dir/project/settings.gradle.kts"
 # shellcheck source=aur/PKGBUILD
 source "$test_dir/project/aur/PKGBUILD"
-[[ "$(_source_dir)" == "$srcdir/metrolist-kmp" ]]
-[[ "${source[0]}" == metrolist-kmp::git+https://github.com/MetrolistGroup/Metrolist.git#branch=main ]]
+[[ "$(_source_dir)" == "$srcdir/metrolist" ]]
+[[ "${source[0]}" == metrolist::git+https://github.com/MetrolistGroup/Metrolist.git#branch=main ]]
 printf 'Arch recipe checks passed\n'

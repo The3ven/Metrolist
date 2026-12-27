@@ -91,6 +91,7 @@ import com.metrolist.shared.ui.components.sliders.PlaybackProgressSlider
 import com.metrolist.shared.ui.haptics.HapticEvent
 import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.menu.lyricsProviderName
 import com.metrolist.shared.ui.theme.parseThemeSeedColor
 import com.metrolist.shared.ui.theme.themeColorScheme
 import org.jetbrains.compose.resources.stringResource
@@ -196,8 +197,8 @@ private fun canvasContentSourceLabel(source: CanvasContentSource): String =
 internal fun LyricsProviderOrderSetting() {
     val settings = Settings.shared
     val haptics = rememberMetrolistHaptics()
-    val providerOrder = LyricsProvider.parseUserOrderFromStoredCsv(settings.lyricsProviderOrder)
-    val enabledProviders = LyricsProvider.parseEnabledFromStoredCsv(settings.lyricsEnabledProviders)
+    val providerOrder = settings.orderedLyricsProviders
+    val enabledProviders = settings.enabledLyricsProviders
 
     fun move(
         from: Int,
@@ -226,7 +227,7 @@ internal fun LyricsProviderOrderSetting() {
             modifier = Modifier.fillMaxWidth(),
         ) { index, provider, _ ->
             key(provider) {
-                val label = lyricsProviderLabel(provider)
+                val label = lyricsProviderName(provider)
                 ReorderableItem {
                     Column(Modifier.background(MaterialTheme.colorScheme.settingsRowContainerColor())) {
                         Row(
@@ -251,15 +252,7 @@ internal fun LyricsProviderOrderSetting() {
                             ExpressiveSwitch(
                                 checked = provider in enabledProviders,
                                 modifier = Modifier.semantics { contentDescription = label },
-                                onCheckedChange = { enabled ->
-                                    val updated = if (enabled) enabledProviders + provider else enabledProviders - provider
-                                    settings.lyricsEnabledProviders =
-                                        if (updated.isEmpty()) {
-                                            "NONE"
-                                        } else {
-                                            providerOrder.filter { it in updated }.joinToString(",") { it.name }
-                                        }
-                                },
+                                onCheckedChange = { settings.setLyricsProviderEnabled(provider, it) },
                             )
                         }
                         if (index < providerOrder.lastIndex) {
@@ -269,34 +262,8 @@ internal fun LyricsProviderOrderSetting() {
                 }
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        val captionsLabel = stringResource(Res.string.lyrics_youtube_captions)
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(captionsLabel, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            ExpressiveSwitch(
-                checked = settings.lyricsYoutubeCaptionsEnabled,
-                modifier = Modifier.semantics { contentDescription = captionsLabel },
-                onCheckedChange = { settings.lyricsYoutubeCaptionsEnabled = it },
-            )
-        }
     }
 }
-
-@Composable
-private fun lyricsProviderLabel(provider: LyricsProvider): String =
-    when (provider) {
-        LyricsProvider.LYPRIO -> stringResource(Res.string.brand_lyprio)
-        LyricsProvider.BETTERLYRICS -> stringResource(Res.string.brand_better_lyrics)
-        LyricsProvider.LRCRED -> stringResource(Res.string.brand_lrcred)
-        LyricsProvider.UNISON -> stringResource(Res.string.brand_unison)
-        LyricsProvider.LRCLIB -> stringResource(Res.string.brand_lrclib)
-        LyricsProvider.KUGOU -> stringResource(Res.string.brand_kugou)
-        LyricsProvider.PAXSENIX -> stringResource(Res.string.brand_paxsenix)
-        else -> provider.name
-    }
 
 @Composable
 private fun lyricsProviderDescription(provider: LyricsProvider): String =
@@ -306,9 +273,13 @@ private fun lyricsProviderDescription(provider: LyricsProvider): String =
             LyricsProvider.BETTERLYRICS -> Res.string.lyrics_provider_better_lyrics_description
             LyricsProvider.LRCRED -> Res.string.lyrics_provider_lrcred_description
             LyricsProvider.UNISON -> Res.string.lyrics_provider_unison_description
+            LyricsProvider.LIMUSIC -> Res.string.lyrics_provider_limusic_description
             LyricsProvider.LRCLIB -> Res.string.lyrics_provider_lrclib_description
             LyricsProvider.KUGOU -> Res.string.lyrics_provider_kugou_description
             LyricsProvider.PAXSENIX -> Res.string.lyrics_provider_paxsenix_description
+            LyricsProvider.YOUTUBESUBTITLE -> Res.string.lyrics_provider_youtube_captions_description
+            LyricsProvider.YOUTUBE -> Res.string.lyrics_provider_youtube_music_description
+            LyricsProvider.SIMPMUSIC -> Res.string.lyrics_provider_simpmusic_description
             else -> Res.string.lyrics_provider_unknown_description
         },
     )
@@ -328,7 +299,7 @@ internal fun lyricsAiProviderLabel(provider: String): String =
         "XAi" -> stringResource(Res.string.brand_xai)
         "OpenCodeZen" -> stringResource(Res.string.brand_opencode_zen)
         "OpenCodeGo" -> stringResource(Res.string.brand_opencode_go)
-        "Kilo" -> stringResource(Res.string.brand_kilo)
+        "Kilo" -> stringResource(Res.string.ai_provider_keyless, stringResource(Res.string.brand_kilo))
         "Groq" -> stringResource(Res.string.brand_groq)
         "DeepSeek" -> stringResource(Res.string.brand_deepseek)
         "Inception" -> stringResource(Res.string.brand_inception)
@@ -400,33 +371,52 @@ internal fun ThemeModePreview(
 
 @Composable
 internal fun sliderStyleChoices(): List<SettingsChoice> =
-    listOf(
-        SettingsChoice(
-            SliderStyle.DEFAULT.name,
-            stringResource(Res.string.slider_standard),
-            preview = { SliderStylePreview(SliderStyle.DEFAULT) },
-        ),
-        SettingsChoice(
-            SliderStyle.DEFAULT_BUFFERED.name,
-            stringResource(Res.string.slider_standard_buffered),
-            preview = { SliderStylePreview(SliderStyle.DEFAULT_BUFFERED, bufferedFraction = 0.85f) },
-        ),
-        SettingsChoice(
-            SliderStyle.WAVY.name,
-            stringResource(Res.string.wavy),
-            preview = { SliderStylePreview(SliderStyle.WAVY) },
-        ),
-        SettingsChoice(
-            SliderStyle.SLIM.name,
-            stringResource(Res.string.slim),
-            preview = { SliderStylePreview(SliderStyle.SLIM) },
-        ),
-        SettingsChoice(
-            SliderStyle.SQUIGGLY.name,
-            stringResource(Res.string.squiggly),
-            preview = { SliderStylePreview(SliderStyle.SQUIGGLY) },
-        ),
-    )
+    buildList {
+        add(
+            SettingsChoice(
+                SliderStyle.DEFAULT.name,
+                stringResource(Res.string.slider_standard),
+                preview = { SliderStylePreview(SliderStyle.DEFAULT) },
+            ),
+        )
+        add(
+            SettingsChoice(
+                SliderStyle.DEFAULT_BUFFERED.name,
+                stringResource(Res.string.slider_standard_buffered),
+                preview = { SliderStylePreview(SliderStyle.DEFAULT_BUFFERED, bufferedFraction = 0.85f) },
+            ),
+        )
+        add(
+            SettingsChoice(
+                SliderStyle.WAVY.name,
+                stringResource(Res.string.wavy),
+                preview = { SliderStylePreview(SliderStyle.WAVY) },
+            ),
+        )
+        add(
+            SettingsChoice(
+                SliderStyle.SLIM.name,
+                stringResource(Res.string.slim),
+                preview = { SliderStylePreview(SliderStyle.SLIM) },
+            ),
+        )
+        add(
+            SettingsChoice(
+                SliderStyle.SQUIGGLY.name,
+                stringResource(Res.string.squiggly),
+                preview = { SliderStylePreview(SliderStyle.SQUIGGLY) },
+            ),
+        )
+        if (Settings.shared.metroEasterEggUnlocked || Settings.shared.sliderStyle == SliderStyle.METRO) {
+            add(
+                SettingsChoice(
+                    SliderStyle.METRO.name,
+                    stringResource(Res.string.metro_easter_egg_title),
+                    preview = { SliderStylePreview(SliderStyle.METRO) },
+                ),
+            )
+        }
+    }
 
 @Composable
 internal fun SliderStylePreview(
@@ -626,7 +616,7 @@ fun SettingsMainSwitch(
                     enabled = enabled,
                     role = Role.Switch,
                     interactionSource = interactionSource,
-                    indication = ripple(),
+                    indication = ripple(enableFocusIndication = false),
                     onValueChange = {
                         haptics.toggle(it)
                         onCheckedChange(it)

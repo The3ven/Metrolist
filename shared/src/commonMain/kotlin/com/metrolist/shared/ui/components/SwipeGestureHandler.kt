@@ -22,6 +22,7 @@ import com.metrolist.shared.generated.resources.play_next
 import com.metrolist.shared.generated.resources.remove_from_playlist
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.haptics.HapticEvent
 import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
 import com.metrolist.shared.ui.icons.MetrolistIcons
@@ -43,7 +44,8 @@ fun SwipeGestureHandler(
     shape: Shape = ComponentShapes.CardShape,
     content: @Composable () -> Unit,
 ) {
-    if (!enabled) {
+    // A remote cannot swipe, and changing containers when selection starts would drop the row's focus.
+    if (!enabled || LocalIsTv.current) {
         Box(modifier) { content() }
         return
     }
@@ -126,14 +128,18 @@ fun SongSwipeActions(
     onFeedback: (String) -> Unit,
     enabled: Boolean = true,
     shape: Shape = ComponentShapes.CardShape,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val playback = LocalPlaybackController.current
+    val removeFromPlaylist = onRemoveFromPlaylist.takeIf { Settings.shared.swipeToRemoveSong }
     SwipeGestureHandler(
-        onSwipeLeft = { playback.addToQueue(listOf(song)) },
+        onSwipeLeft = { if (removeFromPlaylist != null) removeFromPlaylist() else playback.addToQueue(listOf(song)) },
         onSwipeRight = { playback.playNext(listOf(song)) },
         onFeedback = onFeedback,
-        enabled = enabled && Settings.shared.swipeToSong,
+        enabled = enabled && (removeFromPlaylist != null || Settings.shared.swipeToSong),
+        removeOnSwipeLeft = removeFromPlaylist != null,
+        enableSwipeRight = Settings.shared.swipeToSong,
         shape = shape,
         content = content,
     )

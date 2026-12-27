@@ -1,21 +1,16 @@
-Client YouTube Music pentru Android, realizat folosind Material 3
-
-Funcționalități:
-
-- Redare YouTube Music extrem de rapidă, fără întreruperi
-- Suport pentru autentificarea în YouTube Music; aplicația poate fi utilizată la capacitate maximă și fără autentificare
-- Design **Material 3 Expressive**
-- **Discord Rich Presence**, scrobbling prin **Last.fm și ListenBrainz**
-- **Fără reclame**, niciodată
-- Ascultă muzică împreună cu alte persoane, online, în timp real
-- Redare prin **Google Cast**, F-Cast, dispozitive SONOS și DLNA
-- Importul copiilor de rezervă și al playlisturilor din peste 29 de alte aplicații și 6 servicii diferite
-- Recunoașterea melodiilor prin **Shazam**
-- Furnizor personalizat de versuri, rapid, cu suport pentru traducerea și transliterarea versurilor
-- Traduceri disponibile în peste 15 limbi
-- Suport pentru **redarea videoclipurilor**
-- Filtrarea avansată a conținutului
-- **Canvas din Apple Music**, Spotify și YouTube Music
-- Mai multe tipuri de player, miniaturi, mini-player și fundaluri, din care poți alege
-- Suport pentru fonturi și pictograme personalizate ale aplicației
+- Redare a conținutului de pe YouTube Music incredibilă de rapidă și fără întreruperi
+- Suport pentru autentificarea la YouTube Music, utilizatorii neautentificați putând să se bucure, de asemenea, de aplicație
+- Design Material 3 Expressive
+- Discord Rich Presence, scrobbling prin Last.fm și Listenbrainz
+- Fără reclame
+- Ascultă împreună cu alte persoane online în timp real
+- Difuzează pe Google Cast, F-Cast, difuzoare SONOS și prin DLNA
+- Importă backupuri/playlisturi din peste alte 30+ aplicații și 6 servicii diferite
+- Recunoaștere muzicală prin Shazam
+- Furnizor rapid de versuri personalizate, traduceri ale versurilor și romanizare
+- Traduceri în peste 15 limbi
+- Suport pentru redarea video
+- Opțiuni extinse de filtrare a conținutului
+- Canvas de pe Apple Music, Spotify și YouTube Music
+- Tipuri multiple de player, miniaturi, miniplayer și fundaluri dintre care poți alege
 - ... și multe altele!

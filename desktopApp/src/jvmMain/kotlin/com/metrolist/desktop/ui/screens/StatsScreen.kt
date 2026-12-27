@@ -24,8 +24,10 @@ import com.metrolist.desktop.state.playback.PlayerState
 import com.metrolist.desktop.ui.components.AlbumContextMenu
 import com.metrolist.desktop.ui.components.ArtistContextMenu
 import com.metrolist.desktop.ui.components.SongContextMenu
+import com.metrolist.desktop.ui.layouts.LayoutUtils
 import com.metrolist.desktop.utils.saveImage
 import com.metrolist.shared.api.lastfm.LastFmHistoryCache
+import com.metrolist.shared.api.lastfm.LastFmListen
 import com.metrolist.shared.db.HistoryAlbumStatistic
 import com.metrolist.shared.db.HistoryArtistStatistic
 import com.metrolist.shared.db.HistoryStatGroup
@@ -40,6 +42,7 @@ import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
+import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.ui.menu.cursorContextMenu
 import com.metrolist.shared.ui.menu.rememberCursorContextMenuState
@@ -58,6 +61,9 @@ import com.metrolist.shared.ui.wrapped.WrappedScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
@@ -102,11 +108,12 @@ fun StatsScreen() {
             onExport = { saveImage(it, exportLabel, "metrolist-wrapped.png") },
             exportLabel = exportLabel,
             desktopLayout = true,
+            refreshKey = LayoutUtils.contentRefreshKey,
         )
         return
     }
 
-    LaunchedEffect(period, mode, dateRange, refreshKey) {
+    LaunchedEffect(period, mode, dateRange, refreshKey, LayoutUtils.contentRefreshKey) {
         isLoading = true
         loadFailed = false
         artistLookupGeneration++
@@ -139,11 +146,16 @@ fun StatsScreen() {
                 isLoading = false
                 artistLookupGeneration++
             }
-            show(withContext(Dispatchers.IO) { HistoryRepository.getStatisticsSnapshot(sinceMs, untilMs) })
-            // Last.fm can take a while for long periods, so local numbers show first.
-            val lastFm = LastFmHistoryCache.listens(sinceMs, untilMs)
-            if (lastFm.isNotEmpty()) {
-                show(withContext(Dispatchers.IO) { HistoryRepository.getStatisticsSnapshot(sinceMs, untilMs, lastFm) })
+
+            // Keep filtering local history while Last.fm loads the selected period.
+            val lastFm =
+                flow {
+                    emit(emptyList<LastFmListen>())
+                    val listens = LastFmHistoryCache.listens(sinceMs, untilMs)
+                    if (listens.isNotEmpty()) emit(listens)
+                }
+            combine(lastFm, BlockedContent.version) { listens, _ -> listens }.collectLatest { listens ->
+                show(withContext(Dispatchers.IO) { HistoryRepository.getStatisticsSnapshot(sinceMs, untilMs, listens) })
             }
         } catch (error: CancellationException) {
             throw error
@@ -214,6 +226,7 @@ fun StatsScreen() {
                     topAlbums.mapIndexed { index, item ->
                         StatisticsItem(
                             id = "album:$index:${item.name}",
+                            album = item,
                             title = item.name,
                             rankedTitle = "${index + 1}. ${item.name}",
                             subtitle = statisticsPlayCountDuration(item.playCount, item.playTimeMs),
@@ -321,7 +334,7 @@ fun StatsScreen() {
                 dateRange = null
             }
         },
-        onPlayAll = { shuffle ->
+        onPlayTracks = { shuffle ->
             playbackJob?.cancel()
             val ranking = topSongs
             playbackJob =

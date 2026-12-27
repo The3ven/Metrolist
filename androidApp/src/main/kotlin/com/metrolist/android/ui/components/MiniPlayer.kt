@@ -7,6 +7,7 @@
 
 package com.metrolist.android.ui.components
 
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -60,7 +61,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -114,8 +114,8 @@ import com.metrolist.android.LocalPlaylistAdder
 import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.android.ui.player.MusicVideoSurface
 import com.metrolist.android.ui.theme.PlayerColorExtractor
-import com.metrolist.shared.constants.MiniPlayerHeight
 import com.metrolist.shared.constants.ModernMiniPlayerHorizontalPadding
+import com.metrolist.shared.constants.classicMiniPlayerHeight
 import com.metrolist.shared.constants.modernMiniPlayerHeight
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.generated.resources.Res
@@ -127,7 +127,7 @@ import com.metrolist.shared.generated.resources.pause
 import com.metrolist.shared.generated.resources.play
 import com.metrolist.shared.generated.resources.previous
 import com.metrolist.shared.generated.resources.subscribed_to_artist
-import com.metrolist.shared.generated.resources.unknown
+import com.metrolist.shared.generated.resources.unknown_artist
 import com.metrolist.shared.generated.resources.unmute
 import com.metrolist.shared.listentogether.ListenTogetherRoomRole
 import com.metrolist.shared.model.SongItem
@@ -137,6 +137,7 @@ import com.metrolist.shared.playback.interpolatePlaybackPosition
 import com.metrolist.shared.settings.MiniPlayerType
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.displayName
+import com.metrolist.shared.settings.displayNames
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.state.SongMetadataState
@@ -156,8 +157,9 @@ import com.metrolist.shared.ui.components.isLikedAsState
 import com.metrolist.shared.ui.components.rememberTrackMarquee
 import com.metrolist.shared.ui.components.sliders.collectPlaybackDisplayState
 import com.metrolist.shared.ui.components.sliders.progressAtPixel
+import com.metrolist.shared.ui.components.sliders.progressStepDelayMs
 import com.metrolist.shared.ui.design.expressive.components.ExpressiveMiniPlayer
-import com.metrolist.shared.ui.design.expressive.components.ExpressiveMiniPlayerHeight
+import com.metrolist.shared.ui.design.expressive.components.expressiveMiniPlayerHeight
 import com.metrolist.shared.ui.haptics.HapticEvent
 import com.metrolist.shared.ui.haptics.MetrolistHaptics
 import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
@@ -169,6 +171,7 @@ import com.metrolist.shared.ui.utils.supportsNativeBlur
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
@@ -184,6 +187,7 @@ private val MiniPlayerProgressDiameter = 48.dp
 @Composable
 fun MiniPlayer(
     useDesktopLayout: Boolean,
+    isVisible: Boolean,
     modifier: Modifier = Modifier,
     onExpand: () -> Unit = {},
     onDpadExpand: () -> Unit = onExpand,
@@ -206,7 +210,10 @@ fun MiniPlayer(
     val playbackResource by playerConnection.currentPlaybackResource.collectAsState(initial = null)
     val isLive = currentSong?.isLive == true || playbackResource?.isLive == true
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val miniPlayerActive = bottomSheetState?.isCollapsed != false && lifecycleState == Lifecycle.State.RESUMED
+    val isSheetExpanded by remember(bottomSheetState) {
+        derivedStateOf { bottomSheetState?.isExpanded == true }
+    }
+    val miniPlayerActive = !isSheetExpanded && lifecycleState == Lifecycle.State.RESUMED
     val isExpressiveMiniPlayer = Settings.shared.miniPlayerType == MiniPlayerType.EXPRESSIVE && !useDesktopLayout
     val isModern = Settings.shared.miniPlayerType == MiniPlayerType.MODERN && !useDesktopLayout
     val expressiveProgressEnabled = isExpressiveMiniPlayer && Settings.shared.showExpressiveMiniPlayerProgress
@@ -247,24 +254,25 @@ fun MiniPlayer(
                 if (!progressActive || duration <= 0L) return@produceState
                 if (isProgressAnimating) {
                     var sampledPosition = playerConnection.currentPosition.value
-                    var sampleFrameNanos = 0L
+                    var sampleAtMs = SystemClock.elapsedRealtime()
+                    val stepDelayMs = progressStepDelayMs(duration, progressLengthPx, interpolationSpeed)
                     while (true) {
-                        withFrameNanos { frameNanos ->
-                            val newSample = playerConnection.currentPosition.value
-                            if (newSample != sampledPosition || sampleFrameNanos == 0L) {
-                                sampledPosition = newSample
-                                sampleFrameNanos = frameNanos
-                            }
-                            value =
-                                positionProgress(
-                                    interpolatePlaybackPosition(
-                                        sampledPositionMs = sampledPosition,
-                                        elapsedRealtimeMs = (frameNanos - sampleFrameNanos) / 1_000_000L,
-                                        playbackSpeed = interpolationSpeed,
-                                        durationMs = duration,
-                                    ),
-                                )
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val newSample = playerConnection.currentPosition.value
+                        if (newSample != sampledPosition) {
+                            sampledPosition = newSample
+                            sampleAtMs = nowMs
                         }
+                        value =
+                            positionProgress(
+                                interpolatePlaybackPosition(
+                                    sampledPositionMs = sampledPosition,
+                                    elapsedRealtimeMs = (nowMs - sampleAtMs).coerceAtLeast(0L),
+                                    playbackSpeed = interpolationSpeed,
+                                    durationMs = duration,
+                                ),
+                            )
+                        delay(stepDelayMs)
                     }
                 } else {
                     playerConnection.currentPosition.collect { value = positionProgress(it) }
@@ -275,7 +283,8 @@ fun MiniPlayer(
         playerConnection.bufferedProgress.collectPlaybackDisplayState(progressActive && !isModern && !isExpressiveMiniPlayer) {
             if (isLive) 1f else progressAtPixel(it, progressLengthPx)
         }
-    val canSkipNext by playerConnection.canSkipNext.collectAsState(initial = false)
+    val canSwipeNext by playerConnection.canSkipNext.collectAsState()
+    val canSkipNext by playerConnection.canPressNext.collectAsState()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsState(initial = false)
     val crossfadeState = if (miniPlayerActive) playerConnection.crossfadeState.collectAsState() else remember { mutableStateOf(null) }
     val isVideoModeActive by playerConnection.isVideoModeActive.collectAsState()
@@ -335,22 +344,20 @@ fun MiniPlayer(
             targetValue = if (isPlaying) 1f else 0.5f,
             label = "arcAlpha",
         )
+    val miniPlayerHeight =
+        when {
+            useDesktopLayout -> DesktopMiniPlayerHeight
+            isExpressiveMiniPlayer -> expressiveMiniPlayerHeight()
+            isModern -> modernMiniPlayerHeight(LocalDensity.current)
+            else -> classicMiniPlayerHeight()
+        }
 
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(
-                    if (useDesktopLayout) {
-                        DesktopMiniPlayerHeight
-                    } else if (isExpressiveMiniPlayer) {
-                        ExpressiveMiniPlayerHeight
-                    } else if (isModern) {
-                        modernMiniPlayerHeight(LocalDensity.current)
-                    } else {
-                        MiniPlayerHeight
-                    },
-                ).then(
+                .height(miniPlayerHeight)
+                .then(
                     if (isModern || isExpressiveMiniPlayer) {
                         Modifier
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -368,10 +375,10 @@ fun MiniPlayer(
                     },
                     onResetDragOffset = ::resetDragOffset,
                     swipeThreshold = swipeThreshold,
-                    canSkipNext = canSkipNext && !isListenTogetherGuest,
+                    canSkipNext = canSwipeNext && !isListenTogetherGuest,
                     canSkipPrevious = canSkipPrevious && !isListenTogetherGuest,
-                    onSkipNext = { playerConnection.skipToNext() },
-                    onSkipPrevious = { playerConnection.skipToPrevious() },
+                    onSkipNext = { playerConnection.skipToNextTrack() },
+                    onSkipPrevious = { playerConnection.skipToPreviousTrack() },
                 ),
     ) {
         if (isExpressiveMiniPlayer) {
@@ -405,6 +412,11 @@ fun MiniPlayer(
                     playerConnection.skipToNext()
                 },
                 onSkipPrevious = { playerConnection.skipToPrevious() },
+                onSwipeNext = {
+                    hapticManager.perform(HapticEvent.PRESS)
+                    playerConnection.skipToNextTrack()
+                },
+                onSwipePrevious = { playerConnection.skipToPreviousTrack() },
                 onExpand = {
                     hapticManager.perform(HapticEvent.PRESS)
                     onExpand()
@@ -517,7 +529,7 @@ fun MiniPlayer(
                     hasVideo = playbackResource?.hasVideo == true,
                     presentationAllowed =
                         Settings.shared.playVideosInMiniPlayer &&
-                            miniPlayerActive,
+                            miniPlayerActive && isVisible,
                 ),
             focusRequester = cardFocusRequester,
         )
@@ -677,11 +689,20 @@ internal fun MiniPlayerCard(
             label = "miniPlayerScale",
         )
 
+    val miniPlayerHeight =
+        if (useDesktopLayout) {
+            DesktopMiniPlayerHeight
+        } else if (isModern) {
+            modernMiniPlayerHeight(LocalDensity.current)
+        } else {
+            classicMiniPlayerHeight()
+        }
+
     val cornerRadius =
         if (useDesktopLayout) {
             0.dp
         } else if (isModern) {
-            modernMiniPlayerHeight(LocalDensity.current) / 2
+            miniPlayerHeight / 2
         } else {
             16.dp
         }
@@ -690,15 +711,8 @@ internal fun MiniPlayerCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(
-                    if (useDesktopLayout) {
-                        DesktopMiniPlayerHeight
-                    } else if (isModern) {
-                        modernMiniPlayerHeight(LocalDensity.current)
-                    } else {
-                        MiniPlayerHeight
-                    },
-                ).graphicsLayer {
+                .height(miniPlayerHeight)
+                .graphicsLayer {
                     translationX = dragOffset.value.x
                     scaleX = animatedScale.value
                     scaleY = animatedScale.value
@@ -752,24 +766,12 @@ internal fun MiniPlayerCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (useBlurMiniPlayer) {
-                if (!supportsNativeBlur()) {
-                    BlurredArtworkBackground(
-                        url = artworkUrl,
-                        modifier = Modifier.matchParentSize(),
-                        blurRadiusPx = miniPlayerBlurRadiusPx,
-                        crossfade = true,
-                    )
-                } else {
-                    AsyncImage(
-                        url = artworkUrl,
-                        contentDescription = null,
-                        modifier =
-                            Modifier
-                                .matchParentSize()
-                                .nativeBlurCompat(miniPlayerBlurRadiusPx),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
+                BlurredArtworkBackground(
+                    url = artworkUrl,
+                    modifier = Modifier.matchParentSize(),
+                    blurRadiusPx = miniPlayerBlurRadiusPx,
+                    crossfade = true,
+                )
                 Box(
                     modifier =
                         Modifier
@@ -824,7 +826,7 @@ internal fun MiniPlayerCard(
                     if (isTv) {
                         Modifier
                             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                            .tvFocusHighlight(scale = 1f)
+                            .tvFocusHighlight(scale = 1f, outlined = true)
                             .clickable(onClick = onDpadExpand)
                     } else {
                         Modifier
@@ -892,7 +894,6 @@ internal fun MiniPlayerCard(
                                     val width = size.width * fraction.coerceIn(0f, 1f)
                                     drawRect(
                                         color = color,
-                                        topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f, 0f),
                                         size = Size(width, size.height),
                                     )
                                 }
@@ -1119,7 +1120,7 @@ private fun ModernMiniPlayerContent(
             }
 
             Text(
-                text = currentSong.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: stringResource(Res.string.unknown),
+                text = currentSong.artists.displayNames().ifBlank { stringResource(Res.string.unknown_artist) },
                 color = secondaryContentColor,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
@@ -1224,7 +1225,7 @@ private fun VintageMiniPlayerContent(
             }
 
             Text(
-                text = currentSong.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: stringResource(Res.string.unknown),
+                text = currentSong.artists.displayNames().ifBlank { stringResource(Res.string.unknown_artist) },
                 color = secondaryContentColor,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
@@ -1233,59 +1234,62 @@ private fun VintageMiniPlayerContent(
             )
         }
 
-        IconButton(
-            onClick = onTogglePlayPause,
-            modifier = Modifier.testTag("mini_player_play").tvFocusHighlight(CircleShape, scale = 1f),
-            shapes = IconButtonDefaults.shapes(),
+        Row(
+            horizontalArrangement = Arrangement.Absolute.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isPlaybackLoading) {
-                val loadingText = stringResource(Res.string.loading)
-                LoadingIndicator(
-                    modifier = Modifier.size(32.dp).semantics { contentDescription = loadingText },
-                    color = contentColor,
-                )
-            } else {
-                Icon(
-                    imageVector =
-                        when {
-                            isListenTogetherGuest && isMuted -> MetrolistIcons.AutoMirrored.Filled.VolumeOff
-                            isListenTogetherGuest -> MetrolistIcons.AutoMirrored.Filled.VolumeUp
-                            isPlaying -> MetrolistIcons.Rounded.Pause
-                            else -> MetrolistIcons.Rounded.PlayArrow
-                        },
-                    contentDescription =
-                        stringResource(
+            IconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier.testTag("mini_player_play").tvFocusHighlight(CircleShape, scale = 1f),
+                shapes = IconButtonDefaults.shapes(),
+            ) {
+                if (isPlaybackLoading) {
+                    val loadingText = stringResource(Res.string.loading)
+                    LoadingIndicator(
+                        modifier = Modifier.size(32.dp).semantics { contentDescription = loadingText },
+                        color = contentColor,
+                    )
+                } else {
+                    Icon(
+                        imageVector =
                             when {
-                                isListenTogetherGuest && isMuted -> Res.string.unmute
-                                isListenTogetherGuest -> Res.string.mute
-                                isPlaying -> Res.string.pause
-                                else -> Res.string.play
+                                isListenTogetherGuest && isMuted -> MetrolistIcons.AutoMirrored.Filled.VolumeOff
+                                isListenTogetherGuest -> MetrolistIcons.AutoMirrored.Filled.VolumeUp
+                                isPlaying -> MetrolistIcons.Rounded.Pause
+                                else -> MetrolistIcons.Rounded.PlayArrow
                             },
-                        ),
+                        contentDescription =
+                            stringResource(
+                                when {
+                                    isListenTogetherGuest && isMuted -> Res.string.unmute
+                                    isListenTogetherGuest -> Res.string.mute
+                                    isPlaying -> Res.string.pause
+                                    else -> Res.string.play
+                                },
+                            ),
+                        modifier = Modifier.size(28.dp),
+                        tint = contentColor,
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onSkipNext,
+                enabled = canSkipNext,
+                colors =
+                    IconButtonDefaults.iconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                modifier = Modifier.testTag("mini_player_skip_next").tvFocusHighlight(CircleShape, scale = 1f),
+                shapes = IconButtonDefaults.shapes(),
+            ) {
+                Icon(
+                    imageVector = MetrolistIcons.Rounded.SkipNext,
+                    contentDescription = stringResource(Res.string.next),
                     modifier = Modifier.size(28.dp),
-                    tint = contentColor,
                 )
             }
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        IconButton(
-            onClick = onSkipNext,
-            enabled = canSkipNext,
-            colors =
-                IconButtonDefaults.iconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
-            modifier = Modifier.testTag("mini_player_skip_next").tvFocusHighlight(CircleShape, scale = 1f),
-            shapes = IconButtonDefaults.shapes(),
-        ) {
-            Icon(
-                imageVector = MetrolistIcons.Rounded.SkipNext,
-                contentDescription = stringResource(Res.string.next),
-                modifier = Modifier.size(28.dp),
-            )
         }
     }
 }
@@ -1358,7 +1362,7 @@ private fun PlayButtonWithProgress(
                     .size(40.dp)
                     .clip(CircleShape)
                     .testTag("mini_player_play")
-                    .tvFocusHighlight(CircleShape, scale = 1.08f, borderWidth = 4.dp)
+                    .tvFocusHighlight(CircleShape, scale = 1.08f, borderWidth = 4.dp, outlined = true)
                     .semantics { contentDescription = actionLabel }
                     .clickable(role = Role.Button, onClick = onClick),
         ) {

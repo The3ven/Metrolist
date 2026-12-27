@@ -44,7 +44,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.metrolist.shared.constants.QueuePeekHeight
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.collapse
 import com.metrolist.shared.generated.resources.hours
@@ -55,6 +54,7 @@ import com.metrolist.shared.generated.resources.more_options
 import com.metrolist.shared.generated.resources.mute
 import com.metrolist.shared.generated.resources.sleep_timer
 import com.metrolist.shared.generated.resources.sleep_timer_end_current_song_description
+import com.metrolist.shared.generated.resources.sleep_timer_end_of_playlist_description
 import com.metrolist.shared.generated.resources.sleep_timer_remaining
 import com.metrolist.shared.generated.resources.unmute
 import com.metrolist.shared.generated.resources.volume
@@ -66,6 +66,7 @@ import com.metrolist.shared.ui.components.PlayerConnectedButtonGroup
 import com.metrolist.shared.ui.components.focusOutline
 import com.metrolist.shared.ui.components.formatSleepTimerRemaining
 import com.metrolist.shared.ui.components.playerControlBlend
+import com.metrolist.shared.ui.components.playerControlContentColor
 import com.metrolist.shared.ui.components.playerInactiveControlContainerColor
 import com.metrolist.shared.ui.haptics.HapticEvent
 import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
@@ -96,9 +97,6 @@ internal fun PlayerBottomControls(
     onShowPlayerMenu: () -> Unit,
     isLyricsVisible: Boolean,
     onIsLyricsVisibleChange: (Boolean) -> Unit,
-    isVideoAvailable: Boolean = false,
-    onFullscreenClick: (() -> Unit)? = null,
-    isFullscreen: Boolean = false,
     onDeviceConnectClick: (() -> Unit)? = null,
     isDeviceConnectActive: Boolean = false,
     onCastClick: (() -> Unit)? = null,
@@ -112,7 +110,6 @@ internal fun PlayerBottomControls(
     compactHandleSpace: Boolean = false,
     modifier: Modifier = Modifier,
     isListenTogetherGuest: Boolean = false,
-    controlHeight: Dp = QueuePeekHeight,
     touchTarget: Dp = 40.dp,
     showQueueHandle: Boolean = true,
 ) {
@@ -181,7 +178,7 @@ internal fun PlayerBottomControls(
                     colors =
                         IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = playerInactiveControlContainerColor(),
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            contentColor = playerControlContentColor(),
                         ),
                 ) {
                     Icon(
@@ -207,8 +204,6 @@ internal fun PlayerBottomControls(
                     isLyricsActive = isLyricsVisible,
                     isQueueActive = false,
                     compact = false,
-                    volume = volume,
-                    onVolumeChange = { newVolume -> playerConnection?.setVolume(newVolume) },
                     onShuffleClick =
                         onToggleShuffle?.takeUnless { isListenTogetherGuest }?.let { toggleShuffle ->
                             {
@@ -306,7 +301,7 @@ internal fun PlayerBottomControls(
                     colors =
                         IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = playerInactiveControlContainerColor(),
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            contentColor = playerControlContentColor(),
                         ),
                 ) {
                     Icon(
@@ -325,7 +320,6 @@ internal fun shouldShowVideoButton(
     hideVideoSongs: Boolean,
     videoPlaybackEnabled: Boolean,
     songId: String?,
-    musicVideoType: String?,
     isLocalSong: Boolean,
     isUploadedSong: Boolean,
 ): Boolean {
@@ -338,6 +332,7 @@ internal fun shouldShowVideoButton(
 
 @Composable
 internal fun sleepTimerContentDescription(state: SleepTimerState): String {
+    if (state.isActive && state.stopAtEndOfPlaylist) return stringResource(Res.string.sleep_timer_end_of_playlist_description)
     if (state.isActive && state.stopAfterCurrentSong) return stringResource(Res.string.sleep_timer_end_current_song_description)
     val remainingMs = state.remainingMs?.takeIf { state.isActive } ?: return stringResource(Res.string.sleep_timer)
     val totalMinutes = (remainingMs / 60_000L).coerceAtLeast(0L)

@@ -57,12 +57,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,7 +83,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.previewThumbnailUrl
 import com.metrolist.shared.settings.ExpressiveMiniPlayerButton
 import com.metrolist.shared.settings.Settings
-import com.metrolist.shared.settings.displayName
+import com.metrolist.shared.settings.displayNames
 import com.metrolist.shared.settings.expressiveMiniPlayerButtons
 import com.metrolist.shared.ui.components.PlayerSheetSurface
 import com.metrolist.shared.ui.components.WavyCircularProgressIndicator
@@ -94,13 +96,26 @@ import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.theme.rememberReducedMotion
 import com.metrolist.shared.ui.tv.tvFocusHighlight
+import com.metrolist.shared.ui.tv.tvRowActions
+import com.metrolist.shared.ui.utils.turn
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 val ExpressiveMiniPlayerHeight = 64.dp
-private val ExpressiveMiniPlayerCornerRadius = 32.dp
 private val ExpressiveMiniPlayerRingedArtworkSize = 38.dp
 private val ExpressiveMiniPlayerProgressRingSize = 54.dp
+
+/** Height that grows with the expressive mini player title and artist line heights. */
+@Composable
+fun expressiveMiniPlayerHeight(): Dp =
+    with(LocalDensity.current) {
+        val titleLineHeight = MaterialTheme.typography.titleSmall.lineHeight
+        val subtitleLineHeight = MaterialTheme.typography.bodySmall.lineHeight
+        maxOf(
+            ExpressiveMiniPlayerHeight,
+            titleLineHeight.toDp() + subtitleLineHeight.toDp() + 4.dp + 16.dp,
+        )
+    }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -128,6 +143,9 @@ fun ExpressiveMiniPlayer(
     onSubscribeToggle: (() -> Unit)?,
     onAddToPlaylist: (() -> Unit)?,
     onDpadExpand: () -> Unit = onExpand,
+    // Swipes always change track, even where the buttons seek within a podcast episode.
+    onSwipeNext: () -> Unit = onSkipNext,
+    onSwipePrevious: () -> Unit = onSkipPrevious,
     playbackActionLabel: String? = null,
     playbackActionIcon: ImageVector? = null,
 ) {
@@ -145,19 +163,22 @@ fun ExpressiveMiniPlayer(
     val artworkMotionEnabled =
         settings.expressiveMiniPlayerCookieArtwork && settings.expressiveMiniPlayerShapeMotion &&
             artworkMotionScale > 0f && !rememberReducedMotion()
-    val artworkShapeRotation by rememberArtworkShapeRotation(
-        spinning = active && isPlaying,
-        motionEnabled = artworkMotionEnabled,
-    )
+    val artworkShapeRotation =
+        rememberArtworkShapeRotation(
+            spinning = active && isPlaying,
+            motionEnabled = artworkMotionEnabled,
+        )
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     val playLabel = playbackActionLabel ?: stringResource(if (isPlaying) Res.string.pause else Res.string.play)
     var isFocused by remember { mutableStateOf(false) }
+    val playerHeight = expressiveMiniPlayerHeight()
 
     PlayerSheetSurface(
         modifier =
             modifier
                 .fillMaxWidth()
                 .onFocusChanged { isFocused = it.isFocused }
+                .tvRowActions()
                 .onPreviewKeyEvent { event ->
                     if (isFocused && event.type == KeyEventType.KeyUp && (event.key == Key.Enter || event.key == Key.DirectionCenter)) {
                         onDpadExpand()
@@ -165,7 +186,7 @@ fun ExpressiveMiniPlayer(
                     } else {
                         false
                     }
-                }.height(ExpressiveMiniPlayerHeight)
+                }.height(playerHeight)
                 .graphicsLayer {
                     translationX = dragOffsetX
                     alpha = if (isVisible) 1f else 0f
@@ -177,9 +198,9 @@ fun ExpressiveMiniPlayer(
                                 onDragEnd = {
                                     val logical = if (layoutDirection == LayoutDirection.Rtl) -dragOffsetX else dragOffsetX
                                     if (logical < -swipeThresholdPx && canSkipNext) {
-                                        onSkipNext()
+                                        onSwipeNext()
                                     } else if (logical > swipeThresholdPx && canSkipPrevious) {
-                                        onSkipPrevious()
+                                        onSwipePrevious()
                                     }
                                     val from = dragOffsetX
                                     scope.launch {
@@ -205,7 +226,7 @@ fun ExpressiveMiniPlayer(
                     },
                 ),
         onClick = onExpand,
-        cornerRadius = ExpressiveMiniPlayerCornerRadius,
+        cornerRadius = playerHeight / 2,
         expressive = true,
         color = containerColor,
         elevation = 3.dp,
@@ -213,7 +234,7 @@ fun ExpressiveMiniPlayer(
         BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp)) {
             val controlsMaxWidth = maxWidth * 0.5f
             Row(
-                modifier = Modifier.fillMaxWidth().height(ExpressiveMiniPlayerHeight),
+                modifier = Modifier.fillMaxWidth().height(playerHeight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val showProgress = settings.showExpressiveMiniPlayerProgress && progressAvailable
@@ -227,12 +248,12 @@ fun ExpressiveMiniPlayer(
                         modifier =
                             Modifier
                                 .size(artworkSize)
-                                .graphicsLayer { rotationZ = artworkShapeRotation }
+                                .turn { artworkShapeRotation.value }
                                 .clip(artworkShape)
                                 .then(
                                     if (settings.expressiveMiniPlayerArtworkPlayback) {
                                         Modifier
-                                            .tvFocusHighlight(artworkShape, scale = 1f)
+                                            .tvFocusHighlight(artworkShape, scale = 1f, outlined = true)
                                             .clickable(
                                                 enabled = playbackEnabled,
                                                 role = Role.Button,
@@ -249,7 +270,7 @@ fun ExpressiveMiniPlayer(
                             modifier =
                                 Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { rotationZ = -artworkShapeRotation },
+                                    .graphicsLayer { rotationZ = -artworkShapeRotation.value },
                         ) {
                             AsyncImage(
                                 url = song.previewThumbnailUrl,
@@ -301,7 +322,7 @@ fun ExpressiveMiniPlayer(
                         modifier = marquee,
                     )
                     Text(
-                        text = song.artists.joinToString { it.displayName },
+                        text = song.artists.displayNames(),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, letterSpacing = 0.sp),
                         color = onContainer.copy(alpha = 0.7f),
                         maxLines = 1,
@@ -313,8 +334,13 @@ fun ExpressiveMiniPlayer(
                 if (buttons.isNotEmpty()) {
                     Spacer(Modifier.width(8.dp))
                     Row(
-                        modifier = Modifier.widthIn(max = controlsMaxWidth).height(48.dp).horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        // The buttons stay left to right in RTL languages, so an overflowing row also starts at its left end.
+                        modifier =
+                            Modifier
+                                .widthIn(max = controlsMaxWidth)
+                                .height(48.dp)
+                                .horizontalScroll(rememberScrollState(), reverseScrolling = layoutDirection == LayoutDirection.Rtl),
+                        horizontalArrangement = Arrangement.Absolute.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         buttons.forEach { button ->
@@ -432,7 +458,7 @@ private fun ExpressiveMiniButton(
         modifier =
             Modifier
                 .size(36.dp)
-                .tvFocusHighlight(CircleShape, scale = 1f)
+                .tvFocusHighlight(CircleShape, scale = 1f, outlined = true)
                 .clip(CircleShape)
                 .background(background)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick),

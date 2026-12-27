@@ -5,7 +5,6 @@
 
 package com.metrolist.shared.deviceconnect
 
-import com.metrolist.shared.api.isLiveLyricsVideo
 import com.metrolist.shared.api.lyrics.LyricsUtils
 import com.metrolist.shared.api.lyrics.romanizer.LyricsRomanizer
 import com.metrolist.shared.model.LyricsEntry
@@ -37,7 +36,6 @@ suspend fun LyricsRepository.deviceConnectLyrics(
             artist = song.artists.joinToString { it.name },
             duration = durationMs,
             album = song.album?.name,
-            preferVideoProviders = isLiveLyricsVideo(song.musicVideoType, song.title),
         ) ?: return LyricsPayload(song.id)
     val offsetMs = LyricsUtils.combinedLyricsOffsetMs(getLyricsOffset(song.id), Settings.shared.globalLyricsOffsetMs)
     return withContext(Dispatchers.Default) {

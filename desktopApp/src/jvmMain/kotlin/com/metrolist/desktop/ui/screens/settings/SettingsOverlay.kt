@@ -59,6 +59,7 @@ import com.metrolist.desktop.utils.AppLogger
 import com.metrolist.desktop.utils.DesktopFontManager
 import com.metrolist.desktop.utils.SentryManager
 import com.metrolist.desktop.utils.pickDesktopFile
+import com.metrolist.desktop.window.supportsHyprlandMiniplayerPin
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.app_font_active
 import com.metrolist.shared.generated.resources.app_font_checking
@@ -96,7 +97,10 @@ import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.applyContentRegion
 import com.metrolist.shared.state.contentCountryCodes
 import com.metrolist.shared.ui.components.Dialog
+import com.metrolist.shared.ui.navigation.AdaptiveFormFactor
 import com.metrolist.shared.ui.navigation.Screen
+import com.metrolist.shared.ui.navigation.currentAdaptiveLayout
+import com.metrolist.shared.ui.navigation.isNavigationBar
 import com.metrolist.shared.ui.settings.LyricsSettingsPreview
 import com.metrolist.shared.ui.settings.SettingsChangeEffect
 import com.metrolist.shared.ui.settings.SettingsChoice
@@ -113,6 +117,8 @@ import com.metrolist.shared.utils.OsUtil
 import com.metrolist.shared.utils.openUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import meow.nyx.spotlib.SpotifyClient
@@ -123,6 +129,7 @@ import java.util.Locale
 
 @Composable
 fun SettingsOverlay(colorScheme: ColorScheme) {
+    val adaptiveLayout = currentAdaptiveLayout(AdaptiveFormFactor.DESKTOP, Settings.shared.forceBottomNavBar)
     val formatFileSize = rememberFileSizeFormatter()
     var devtoolsUnlocked by remember { mutableStateOf(Settings.shared.devtoolsUnlocked) }
     val openDevtoolsOnLaunch = remember { UiState.openDevtoolsSettingsRequested }
@@ -172,21 +179,23 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
             )
         }
     val contentCountryChoices =
-        listOf(SettingsChoice(GlobalYouTube.SYSTEM, systemDefaultLabel)) +
-            contentCountryCodes
-                .asSequence()
-                .map { code ->
-                    SettingsChoice(
-                        code,
-                        Locale
-                            .Builder()
-                            .setRegion(code)
-                            .build()
-                            .getDisplayCountry(systemLocale)
-                            .ifBlank { code },
-                    )
-                }.sortedBy(SettingsChoice::label)
-                .toList()
+        remember(systemLocale, systemDefaultLabel) {
+            listOf(SettingsChoice(GlobalYouTube.SYSTEM, systemDefaultLabel)) +
+                contentCountryCodes
+                    .asSequence()
+                    .map { code ->
+                        SettingsChoice(
+                            code,
+                            Locale
+                                .Builder()
+                                .setRegion(code)
+                                .build()
+                                .getDisplayCountry(systemLocale)
+                                .ifBlank { code },
+                        )
+                    }.sortedBy(SettingsChoice::label)
+                    .toList()
+        }
     val homeSections = settingsHomeSections(HomeState.uiState)
     val scope = rememberCoroutineScope()
     var installedFontOptions by remember { mutableStateOf<Set<FontOption>?>(null) }
@@ -324,7 +333,7 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
                             Desktop.getDesktop().open(logDir)
                         }.isFailure && (OsUtil.isLinux || OsUtil.isMac)
                     ) {
-                        runCatching { openUrl(logDir.toURI().toString()) }
+                        val _ = runCatching { openUrl(logDir.toURI().toString()) }
                     }
                 },
             ),
@@ -351,6 +360,9 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        val canPinMiniplayer by produceState(false) {
+            value = withContext(Dispatchers.IO) { supportsHyprlandMiniplayerPin() }
+        }
         val downloadedFiles = LibraryState.downloadedFiles
         val cachedSongIds by produceState(emptySet<String>()) {
             withContext(Dispatchers.IO) {
@@ -394,16 +406,22 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
                 host =
                     SharedSettingsHost(
                         platform = SettingsPlatform.DESKTOP,
+                        supportsHyprlandMiniplayerPin = canPinMiniplayer,
                         onSwitchYouTubeChannel = if (AuthState.isSignedIn) ({ UiState.showSwitchChannel = true }) else null,
                         lyricsPreview = { modifier ->
                             val song = PlayerState.currentTrack
-                            val castState by PlayerState.castManager.state.collectAsState()
+                            val castFlags =
+                                remember {
+                                    PlayerState.castManager.state
+                                        .map { it.isConnected to it.isBuffering }
+                                        .distinctUntilChanged()
+                                }
+                            val initialCast = PlayerState.castManager.state.value
+                            val castStatus by castFlags.collectAsState(initialCast.isConnected to initialCast.isBuffering)
                             LaunchedEffect(
                                 song?.id,
                                 PlayerState.isPlaying,
-                                Settings.shared.lyricsProviderOrder,
-                                Settings.shared.lyricsEnabledProviders,
-                                Settings.shared.lyricsYoutubeCaptionsEnabled,
+                                Settings.shared.lyricsFetchProviders,
                                 Settings.shared.preferWordSyncedLyrics,
                             ) {
                                 if (PlayerState.isPlaying) song?.let { LyricsState.fetchLyrics(it) }
@@ -423,8 +441,8 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
                                         .value,
                                 timingOffsetMs = LyricsState.currentLyricsOffsetMs,
                                 isPlaying = PlayerState.isPlaying,
-                                isCasting = castState.isConnected,
-                                isBuffering = castState.isBuffering,
+                                isCasting = castStatus.first,
+                                isBuffering = castStatus.second,
                                 lyricsRetimed = LyricsState.mvLyricsRetimed,
                                 onSeek = PlayerState::seekToPosition,
                             )
@@ -435,6 +453,12 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
                             UiState.showSettings = false
                             UiState.openDevtoolsSettingsRequested = false
                             UiState.openPlaylistImportRequested = false
+                        },
+                        editSidebarEnabled = !adaptiveLayout.navigationSuiteType.isNavigationBar,
+                        onEditSidebar = {
+                            UiState.showSettings = false
+                            PlayerState.closeFullscreenPlayer()
+                            LibraryState.isEditingSidebar = true
                         },
                         onOpenArtist = { artistId ->
                             UiState.showSettings = false
@@ -470,6 +494,7 @@ fun SettingsOverlay(colorScheme: ColorScheme) {
                                 SettingsChangeEffect.CONTENT,
                                 SettingsChangeEffect.AUTO_DOWNLOAD_ON_LIKE,
                                 SettingsChangeEffect.AUTO_DOWNLOAD_SAVED_COLLECTIONS,
+                                SettingsChangeEffect.AUTO_DOWNLOAD_PLAYLIST_ADDITIONS,
                                 SettingsChangeEffect.PLAYBACK_SPEED,
                                 SettingsChangeEffect.PLAYBACK_PITCH,
                                 -> {

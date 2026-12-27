@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
@@ -70,16 +71,20 @@ data class HistoryTotals(
 
 private fun Long.historyTimestamp() = Instant.fromEpochMilliseconds(this).toLocalDateTime(TimeZone.UTC)
 
+/** The device's current UTC offset at [epochMs], stored with a local play so statistics keep its local hour and day. */
+fun localUtcOffsetMinutes(epochMs: Long): Int =
+    TimeZoneContext.System
+        .currentTimeZone()
+        .offsetAt(Instant.fromEpochMilliseconds(epochMs))
+        .totalSeconds / 60
+
 private val historySyncMutex = Mutex()
 private var lastHistorySyncMs = 0L
 private var lastHistorySyncSession: YouTubeRepository.PlaybackTrackingSession? = null
 private var lastHistorySyncDatabase: MusicDatabase? = null
 
-private fun Long.historyDay(): LocalDate = Instant.fromEpochMilliseconds(this).toLocalDateTime(TimeZone.currentSystemDefault()).date
-
-const val HISTORY_SNAPSHOT_ARTIST_MATCH_SQL =
-    "((blocked_snapshot.artistNamesJson IS NOT NULL AND instr(lower(blocked_snapshot.artistNamesJson), lower(?)) > 0) " +
-        "OR (blocked_snapshot.artistNamesJson IS NULL AND lower(trim(blocked_snapshot.artists)) = lower(trim(?))))"
+private fun Long.historyDay(): LocalDate =
+    Instant.fromEpochMilliseconds(this).toLocalDateTime(TimeZoneContext.System.currentTimeZone()).date
 
 data class HistorySyncRow(
     val id: Long,
@@ -214,8 +219,8 @@ internal suspend fun MusicDatabase.historySyncIndex(
                 read(
                     "e.source = 'YOUTUBE' AND e.timestamp >= ? AND e.timestamp < ? AND e.songId IN (${ids.joinToString { "?" }})",
                     listOf(
-                        day.atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds(),
-                        day.plus(DatePeriod(days = 1)).atStartOfDayIn(TimeZone.currentSystemDefault()).toEpochMilliseconds(),
+                        day.atStartOfDayIn(TimeZoneContext.System.currentTimeZone()).toEpochMilliseconds(),
+                        day.plus(DatePeriod(days = 1)).atStartOfDayIn(TimeZoneContext.System.currentTimeZone()).toEpochMilliseconds(),
                     ) + ids,
                 )
             }
@@ -445,6 +450,7 @@ suspend fun MusicDatabase.recordHistoryPlay(
     remoteDateLabel: String? = null,
     remoteOrder: Int = 0,
     remoteAccountKey: String? = null,
+    utcOffsetMinutes: Int? = null,
 ): Long? {
     if (song.id.isBlank()) return null
     return withDatabaseTransaction {
@@ -467,6 +473,8 @@ suspend fun MusicDatabase.recordHistoryPlay(
                     remoteDateLabel = remoteDateLabel,
                     remoteAccountKey = remoteAccountKey,
                     remoteOrder = remoteOrder,
+                    utcOffsetMinutes = utcOffsetMinutes,
+                    playlistId = song.queuePlaylistId.takeIf { source == "LOCAL" },
                 ),
             )
         if (id > 0) {

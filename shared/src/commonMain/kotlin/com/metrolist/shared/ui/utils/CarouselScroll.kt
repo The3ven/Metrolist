@@ -3,11 +3,13 @@ package com.metrolist.shared.ui.utils
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.TargetedFlingBehavior
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.carousel.CarouselDefaults
 import androidx.compose.material3.carousel.CarouselState
@@ -16,10 +18,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.utils.isDesktop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -112,7 +116,8 @@ fun Modifier.carouselScroll(
     // Desktop containers animate wheel input and settle snapping through Compose Foundation.
     val wheelModifier =
         if (isDesktop) {
-            this
+            // Carousels and pagers snap, so they keep Foundation's wheel handling, which settles the snap.
+            if (state is PagerState || state is CarouselState) this else smoothWheelScroll(state, Orientation.Horizontal)
         } else {
             mouseWheelScroll(horizontal = true) { delta ->
                 if ((delta > 0f && state.canScrollForward) || (delta < 0f && state.canScrollBackward)) {
@@ -128,7 +133,8 @@ fun Modifier.carouselScroll(
             }
         }
     return wheelModifier
-        .focusGroup()
+        // The scroll container is a focus group of its own, and a second one around it would hide its focused item from the restorer.
+        .then(if (LocalIsTv.current) Modifier.focusRestorer() else Modifier.focusGroup())
         .mouseDragScroll(
             state = state,
             horizontal = true,

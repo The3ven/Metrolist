@@ -47,7 +47,6 @@ def main():
     assert xcode_project.count("baseConfigurationReference = 0418C23F19355BB18E625B53 /* Config.xcconfig */;") == 4
     framework_phase = xcode_project.split('name = "Compile Kotlin Multiplatform Framework";', 1)[1].split("/* End PBXShellScriptBuildPhase section */", 1)[0]
     assert "./gradlew :shared:embedAndSignAppleFrameworkForXcode" in framework_phase
-    assert "sourceRevision" not in framework_phase, "The Xcode archive must use the real commit revision"
     assert "bash scripts/ios_version.sh" in framework_phase
     assert '"$(DERIVED_FILE_DIR)/MetrolistVersion.h"' in framework_phase
     assert "INFOPLIST_PREPROCESS = YES" in xcconfig
@@ -98,10 +97,6 @@ def main():
             assert prefixes[0].endswith(f"-{kind}-")
             assert prefixes[1] == prefixes[0].removesuffix("-"), "Retain the previous toolchain-only cache for migration"
         assert native_cache.split("key: ")[1].strip() == native_restore.split("key: ")[1].strip()
-    tests = test_job.split("      - name: Run iOS backend tests\n", 1)[1].split("      - name:", 1)[0]
-    package = package_job.split("      - name: Build iOS IPA\n", 1)[1].split("      - name:", 1)[0]
-    assert "-Pmetrolist.sourceRevision=" in tests
-    assert "sourceRevision" not in package, "Published apps must retain commit provenance"
     gradle_props = (repository / "gradle.properties").read_text()
     assert "org.gradle.jvmargs=-Xmx4g" in gradle_props, "Local Gradle daemons must remain bounded"
     assert "kotlin.compiler.execution.strategy=in-process" in gradle_props, "Kotlin must share the bounded daemon heap"
@@ -130,15 +125,16 @@ def main():
         xcode.chmod(0o755)
         args_file = root / "arguments"
         env = dict(os.environ, PATH=f'{root / "bin"}:{os.environ["PATH"]}', BUILD_TEST_ARGS=str(args_file))
-        for version in ("14.0.0-a16", "14.0.0-rc.test-42", "14.0.0"):
+        env.pop("ORG_GRADLE_PROJECT_appVersion", None)
+        for version in ("14.0.0-a16", "14.0.0-rc.test-42", "14.0.0", "14.0.0+abcdef0", "14.0.0-rc1+abcdef0"):
             (root / "gradle.properties").write_text(f"appVersion={version}\n")
             header = root / "version.h"
-            subprocess.run(["bash", str(root / "scripts/ios_version.sh"), str(header)], check=True)
+            subprocess.run(["bash", str(root / "scripts/ios_version.sh"), str(header)], env=env, check=True)
             assert header.read_text() == "#define METROLIST_VERSION 14.0.0\n"
             plist = subprocess.run(
                 ["cpp", "-P", "-traditional-cpp", "-include", str(header),
                  str(repository / "iosApp/Configuration/Info.plist")],
-                check=True, capture_output=True,
+                env=env, check=True, capture_output=True,
             )
             info = plistlib.loads(plist.stdout.strip())
             assert info["CFBundleShortVersionString"] == "14.0.0"
@@ -159,8 +155,17 @@ def main():
                 if option in ("--ipa", "--release"):
                     assert "ARCHS=arm64" in args, (option, args)
                     assert "COMPILER_INDEX_STORE_ENABLE=NO" in args, (option, args)
+        (root / "gradle.properties").write_text("appVersion=15.0.0\n")
+        override_env = dict(env, ORG_GRADLE_PROJECT_appVersion="14.0.0+abcdef0")
+        subprocess.run(["bash", str(root / "scripts/ios_version.sh"), str(header)], env=override_env, check=True)
+        assert header.read_text() == "#define METROLIST_VERSION 14.0.0\n"
+        result = subprocess.run(["bash", str(script), "--ipa"], env=override_env, capture_output=True, text=True)
+        assert result.returncode == 77, (result.stdout, result.stderr)
+        args = args_file.read_text().splitlines()
+        assert "MARKETING_VERSION=14.0.0" in args
+        assert "CURRENT_PROJECT_VERSION=14.0.0" in args
         (root / "gradle.properties").write_text("appVersion=invalid\n")
-        assert subprocess.run(["bash", str(root / "scripts/ios_version.sh")], capture_output=True).returncode != 0
+        assert subprocess.run(["bash", str(root / "scripts/ios_version.sh")], env=env, capture_output=True).returncode != 0
         xcode.unlink()
         for name in ("dirname", "mkdir"):
             (root / "bin" / name).symlink_to(shutil.which(name))

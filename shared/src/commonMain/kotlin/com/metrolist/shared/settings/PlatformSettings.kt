@@ -6,9 +6,10 @@
 package com.metrolist.shared.settings
 
 import com.metrolist.shared.constants.DownloadQueueJsonKey
-import com.russhwolf.settings.Settings as KmpSettings
+import com.metrolist.shared.constants.PersistentPlaybackStateKey
+import com.russhwolf.settings.Settings as MultiplatformSettings
 
-internal expect fun defaultKmpSettings(): KmpSettings
+internal expect fun defaultMultiplatformSettings(): MultiplatformSettings
 
 internal expect fun defaultMinimizeToTrayOnClose(): Boolean
 
@@ -18,7 +19,7 @@ internal val largeSettingKeys =
     setOf(
         "aiSlopBlocklistCache",
         "lastHomePageJson",
-        "persistentPlaybackState",
+        PersistentPlaybackStateKey,
         "persistentPlaybackPosition",
         "playbackClientHealthJson",
         "likedSongsJson",
@@ -33,8 +34,14 @@ internal interface DeferredSecretMigrationSettings {
     val secretRecoveryPending: Boolean
 }
 
+/** Settings that accept a secret in memory when secure storage rejects it. */
+internal interface DeferredSecretWriteSettings {
+    /** Throws while a secret change is not saved, for callers that must not report success before it is durable. */
+    fun checkSecretsSaved()
+}
+
 internal fun migrateLargeSetting(
-    settings: KmpSettings,
+    settings: MultiplatformSettings,
     key: String,
     fileExists: Boolean,
     write: (String) -> Unit,
@@ -51,7 +58,7 @@ internal interface BatchSettings {
     )
 }
 
-internal fun KmpSettings.applyBatch(
+internal fun MultiplatformSettings.applyBatch(
     entries: List<PortableSetting>,
     removedKeys: Set<String>,
 ) {
@@ -71,7 +78,7 @@ internal fun KmpSettings.applyBatch(
     }
 }
 
-internal fun KmpSettings.removeExisting(vararg keys: String) {
+internal fun MultiplatformSettings.removeExisting(vararg keys: String) {
     val existing = keys.filterTo(mutableSetOf(), ::hasKey)
     if (existing.isNotEmpty()) applyBatch(emptyList(), existing)
 }

@@ -6,6 +6,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 internal data class PlayerContentState(
     val isVisible: Boolean,
@@ -18,14 +20,12 @@ internal fun resolvePlayerContentState(
     isContentVisible: Boolean,
     isSettledExpanded: Boolean,
     isScreenVisible: Boolean,
-    isInPipMode: Boolean,
 ): PlayerContentState {
-    val visible = isContentVisible && !isInPipMode
-    val settled = visible && isSettledExpanded
-    return PlayerContentState(visible, settled, settled && isScreenVisible, visible && isScreenVisible)
+    val settled = isContentVisible && isSettledExpanded
+    return PlayerContentState(isContentVisible, settled, settled && isScreenVisible, isContentVisible && isScreenVisible)
 }
 
-internal val LocalPlayerPositionActive = compositionLocalOf { true }
+val LocalPlayerPositionActive = compositionLocalOf { true }
 internal val LocalPlayerContentActive = compositionLocalOf { true }
 internal val LocalPlayerBackgroundAnimating = compositionLocalOf { true }
 
@@ -34,5 +34,18 @@ internal fun <T> StateFlow<T>.collectWhilePlayerActive(active: Boolean = LocalPl
     key(this, active) {
         produceState(value) {
             if (active) collect { value = it }
+        }
+    }
+
+@Composable
+internal fun <T, R> StateFlow<T>.collectWhilePlayerActive(
+    active: Boolean = LocalPlayerContentActive.current,
+    transform: (T) -> R,
+): State<R> =
+    key(this, active) {
+        produceState(transform(value)) {
+            if (active) {
+                map(transform).distinctUntilChanged().collect { value = it }
+            }
         }
     }

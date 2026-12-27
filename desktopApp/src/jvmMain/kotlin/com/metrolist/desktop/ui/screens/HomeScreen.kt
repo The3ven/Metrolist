@@ -100,16 +100,6 @@ fun HomeScreen() {
         return
     }
 
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            if (listState.firstVisibleItemIndex > 0) {
-                Int.MAX_VALUE
-            } else {
-                listState.firstVisibleItemScrollOffset
-            }
-        }.collect { ArtistState.topBarScrollOffset = it }
-    }
-
     Box(
         Modifier
             .fillMaxSize()
@@ -151,8 +141,6 @@ fun HomeScreen() {
             onLoadMore = HomeState::loadMoreSections,
             shelves = if (uiState.isContentLoading) emptyList() else null,
             onArtistClick = ArtistState::fetchArtistData,
-            onAlbumClick = PlaylistAlbumState::fetchAlbumData,
-            onPlayAlbum = { PlaylistAlbumState.playAlbum(it.id) },
             currentSongId = remember { derivedStateOf { PlayerState.currentTrack?.id } },
             isPlaying = remember { derivedStateOf { PlayerState.isPlaying } },
             listState = listState,
@@ -181,7 +169,7 @@ fun HomeScreen() {
                     item(key = "home_loading") {
                         HomeLoadingPlaceholder(Modifier.fillMaxWidth().height(600.dp), horizontalShelves)
                     }
-                } else if (!homeError.isNullOrBlank() && uiState.hasNoHomeContent()) {
+                } else if (homeError != null && uiState.showLoadError) {
                     item(key = "home_error") {
                         Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(homeError)

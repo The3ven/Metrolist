@@ -2,6 +2,7 @@ package com.metrolist.shared.api
 
 import com.metrolist.shared.api.YouTubeResponseParser.findFirstObject
 import com.metrolist.shared.api.YouTubeResponseParser.parseItem
+import com.metrolist.shared.api.YouTubeResponseParser.searchSections
 import com.metrolist.shared.model.YTItem
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -66,31 +67,12 @@ internal object YouTubeSearchParser {
         return JsonObject(this + ("runs" to JsonArray(metadataRuns)))
     }
 
-    internal fun parseSearchResponse(response: JsonObject): List<YTItem> {
+    internal suspend fun parseSearchResponse(
+        response: JsonObject,
+        completeCardItem: suspend (YTItem) -> YTItem = { it },
+    ): List<YTItem> {
         val items = mutableListOf<YTItem>()
-        val contents =
-            response["contents"]
-                ?.jsonObject
-                ?.get("tabbedSearchResultsRenderer")
-                ?.jsonObject
-                ?.get("tabs")
-                ?.jsonArray
-                ?.getOrNull(0)
-                ?.jsonObject
-                ?.get("tabRenderer")
-                ?.jsonObject
-                ?.get("content")
-                ?.jsonObject
-                ?.get("sectionListRenderer")
-                ?.jsonObject
-                ?.get("contents")
-                ?.jsonArray
-                ?: response["contents"]
-                    ?.jsonObject
-                    ?.get("sectionListRenderer")
-                    ?.jsonObject
-                    ?.get("contents")
-                    ?.jsonArray
+        val contents = response.searchSections()
 
         contents?.forEach { section ->
             val sectionObj = section.jsonObject
@@ -98,7 +80,7 @@ internal object YouTubeSearchParser {
             val cardShelf = sectionObj["musicCardShelfRenderer"]?.jsonObject
             if (cardShelf != null) {
                 val cardItem = parseCardShelfItem(cardShelf)
-                if (cardItem != null) items.add(cardItem)
+                if (cardItem != null) items.add(completeCardItem(cardItem))
 
                 cardShelf["contents"]?.jsonArray?.forEach { item ->
                     val ytItem = parseItem(item.jsonObject)

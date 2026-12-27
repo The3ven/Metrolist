@@ -66,6 +66,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -103,7 +104,6 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -127,7 +127,6 @@ import com.metrolist.shared.settings.PlayerBackgroundStyle
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.zoomedLyricsTextSize
 import com.metrolist.shared.ui.components.ContainedLoadingIndicator
-import com.metrolist.shared.ui.components.expressiveEntrance
 import com.metrolist.shared.ui.components.lyrics.words.LocalLyricsAnimationVisible
 import com.metrolist.shared.ui.components.lyrics.words.LyricsAnimationStyle
 import com.metrolist.shared.ui.components.lyrics.words.withLyricsMotion
@@ -156,6 +155,7 @@ private const val LYRICS_ANCHOR_RATIO = 0.5f
 private const val MAX_PRE_CENTER_STAGGER_LINES = 4
 private const val LYRICS_TEXT_MEASURER_CACHE_SIZE = 384
 private const val PENDING_SEEK_TIMEOUT_MS = 650L
+internal val LocalCompactPlayerLyrics = staticCompositionLocalOf { false }
 private val LYRICS_ITEM_GAP_DP = 16.dp
 private val LYRICS_FADE_TOP_DP = 130.dp
 private val LYRICS_FADE_BOTTOM_DP = 160.dp
@@ -169,6 +169,44 @@ private fun visibleLyricsLinePosition(
     visiblePositions[sourceIndex]
         ?: visiblePositions.entries.minByOrNull { (index, _) -> abs(index - sourceIndex) }?.value
         ?: sourceIndex
+
+// Height spanned by the active lines' list items. Runs on every layoutInfo change, so it avoids allocating.
+private fun activeLineGroupHeight(
+    items: List<LazyListItemInfo>,
+    activeLineIndices: List<Int>,
+    lineListIndices: IntArray,
+    playbackListIndex: Int,
+): Int {
+    var hasMappedLine = false
+    for (i in activeLineIndices.indices) {
+        if (activeLineIndices[i] in lineListIndices.indices) {
+            hasMappedLine = true
+            break
+        }
+    }
+    var top = Int.MAX_VALUE
+    var bottom = Int.MIN_VALUE
+    for (i in items.indices) {
+        val item = items[i]
+        var isActive = false
+        if (hasMappedLine) {
+            for (j in activeLineIndices.indices) {
+                if (lineListIndices.getOrElse(activeLineIndices[j]) { -1 } == item.index) {
+                    isActive = true
+                    break
+                }
+            }
+        } else {
+            isActive = playbackListIndex >= 0 && item.index == playbackListIndex
+        }
+        if (isActive) {
+            if (item.offset < top) top = item.offset
+            val itemBottom = item.offset + item.size
+            if (itemBottom > bottom) bottom = itemBottom
+        }
+    }
+    return if (top == Int.MAX_VALUE) 0 else bottom - top
+}
 
 private fun LyricsListItem.listKey(): String =
     when (this) {
@@ -263,6 +301,7 @@ fun LyricsView(
     isVisible: Boolean = true,
     isLiquidBackground: Boolean = Settings.shared.playerBackgroundStyle == PlayerBackgroundStyle.LIQUID,
 ) {
+    val compactLines = LocalCompactPlayerLyrics.current
     val textColor = resolveLyricsTextColor(textColor)
     val translationShimmer = rememberTranslationShimmer(translationProgress.isTranslating && isVisible)
     val shimmerColor = MaterialTheme.colorScheme.primary
@@ -377,54 +416,27 @@ fun LyricsView(
         }
     val isWordByWord =
         remember(lyrics, isLrcSynced, animStyle, Settings.shared.isLyricsRomanizationActive) {
-            isLrcSynced &&
-                animStyle != LyricsAnimationStyle.NONE &&
-                lyrics.any { it.hasAnimatedWordTiming(Settings.shared.isLyricsRomanizationActive) }
+            isWordByWordLyrics(lyrics, isLrcSynced, animStyle, Settings.shared.isLyricsRomanizationActive)
         }
 
     val clockEnabled = isVisible && lyrics.isNotEmpty() && isLrcSynced
-    val deadlines =
-        remember(timelineItems, lyrics, isWordByWord) {
-            if (isWordByWord) emptyList() else buildLineLyricsDeadlines(timelineItems, lyrics)
-        }
-    val deadlinePosition =
-        if (!isWordByWord) {
-            rememberDeadlineLyricsPositionState(
-                positionFlow = positionFlow,
-                deadlines = deadlines,
-                playbackSpeed = playbackSpeed,
-                positionReader = positionReader,
-                isPlaying = isPlaying,
-                songId = currentSongKey,
-                timingOffsetMs = effectiveOffsetMs,
-                isCasting = isCasting,
-                enabled = clockEnabled,
-                isBuffering = isBuffering,
-            )
-        } else {
-            null
-        }
-    val lyricsPositionState =
-        if (deadlinePosition != null) {
-            remember(deadlinePosition, effectiveOffsetMs) {
-                derivedStateOf { lyricsPositionForOffset(deadlinePosition.value.positionMs, effectiveOffsetMs) }
-            }
-        } else {
-            val smoothPosition =
-                rememberSmoothLyricsPositionState(
-                    positionFlow = positionFlow,
-                    playbackSpeed = playbackSpeed,
-                    positionReader = positionReader,
-                    isPlaying = isPlaying,
-                    songId = currentSongKey,
-                    isCasting = isCasting,
-                    isBuffering = isBuffering,
-                    enabled = clockEnabled,
-                )
-            remember(smoothPosition, effectiveOffsetMs) {
-                derivedStateOf { lyricsPositionForOffset(smoothPosition.longValue, effectiveOffsetMs) }
-            }
-        }
+    val viewPosition =
+        rememberLyricsViewPosition(
+            lyrics = lyrics,
+            timelineItems = timelineItems,
+            isWordByWord = isWordByWord,
+            positionFlow = positionFlow,
+            positionReader = positionReader,
+            playbackSpeed = playbackSpeed,
+            isPlaying = isPlaying,
+            songKey = currentSongKey,
+            effectiveOffsetMs = effectiveOffsetMs,
+            isCasting = isCasting,
+            isBuffering = isBuffering,
+            enabled = clockEnabled,
+        )
+    val deadlinePosition = viewPosition.deadlinePosition
+    val lyricsPositionState = viewPosition.position
 
     val stablePositionProvider: () -> Long =
         remember(lyricsPositionState) {
@@ -447,21 +459,12 @@ fun LyricsView(
         }
 
     val hasMultipleSingers =
-        remember(lineAlignments, agents, lyrics, Settings.shared.respectAgentPositioning) {
+        remember(agents, lyrics, Settings.shared.respectAgentPositioning) {
             Settings.shared.respectAgentPositioning &&
-                (
-                    lineAlignments.values.distinct().size > 1 ||
-                        agents.size > 1 ||
-                        lyrics.mapNotNull { it.agent }.distinct().size > 1
-                )
+                (agents.size > 1 || lyrics.mapNotNull { it.agent }.distinct().size > 1)
         }
 
-    val providerTextAlign =
-        when (Settings.shared.lyricsTextPosition.uppercase()) {
-            "LEFT" -> TextAlign.Start
-            "RIGHT" -> TextAlign.End
-            else -> TextAlign.Center
-        }
+    val providerTextAlign = LyricsUtils.textAlignment(Settings.shared.lyricsTextPosition)
 
     val syncSnapshotState =
         remember(
@@ -688,23 +691,18 @@ fun LyricsView(
                 .focusable(enabled = isSelectionMode),
     ) {
         val viewportHeightPx = constraints.maxHeight.toFloat()
-        val fadeTop = minOf(LYRICS_FADE_TOP_DP, maxHeight / 4)
-        val fadeBottom = minOf(LYRICS_FADE_BOTTOM_DP, maxHeight / 4)
+        val fadeTop = if (compactLines) minOf(24.dp, maxHeight / 10) else minOf(LYRICS_FADE_TOP_DP, maxHeight / 4)
+        val fadeBottom = if (compactLines) minOf(32.dp, maxHeight / 10) else minOf(LYRICS_FADE_BOTTOM_DP, maxHeight / 4)
         val density = LocalDensity.current
         val activeLineGroupHeightPx by remember(lazyListState, scrollTargetState, lyricsItemIndex) {
             derivedStateOf(structuralEqualityPolicy()) {
                 val target = scrollTargetState.value
-                val activeListIndices =
-                    target.activeIndices
-                        .mapNotNull { lyricsItemIndex.lineListIndices.getOrNull(it) }
-                        .ifEmpty { listOfNotNull(target.playbackListIndex.takeIf { it >= 0 }) }
-                val activeItems =
-                    lazyListState.layoutInfo.visibleItemsInfo.filter { it.index in activeListIndices }
-                if (activeItems.isEmpty()) {
-                    0
-                } else {
-                    activeItems.maxOf { it.offset + it.size } - activeItems.minOf { it.offset }
-                }
+                activeLineGroupHeight(
+                    items = lazyListState.layoutInfo.visibleItemsInfo,
+                    activeLineIndices = target.activeIndices,
+                    lineListIndices = lyricsItemIndex.lineListIndices,
+                    playbackListIndex = target.playbackListIndex,
+                )
             }
         }
         val anchorY = viewportHeightPx * LYRICS_ANCHOR_RATIO
@@ -1204,7 +1202,6 @@ fun LyricsView(
                         modifier =
                             Modifier
                                 .fillMaxSize()
-                                .expressiveEntrance()
                                 .fadingEdge(
                                     top = fadeTop,
                                     bottom = fadeBottom,
@@ -1579,7 +1576,7 @@ fun LyricsView(
                                                             isInteractive = isInteractive,
                                                             isSelected = selectedIndices.contains(idx),
                                                             isSelectionMode = isSelectionMode,
-                                                            alignment = lineAlignments[idx] ?: TextAlign.Start,
+                                                            alignment = lineAlignments[idx] ?: providerTextAlign,
                                                             hasMultipleSingers = hasMultipleSingers,
                                                             textSizeMultiplier = textSizeMultiplier,
                                                             textColor = textColor,

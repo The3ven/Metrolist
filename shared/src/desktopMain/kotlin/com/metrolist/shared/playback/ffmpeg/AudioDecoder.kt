@@ -8,9 +8,16 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.ShortBuffer
 
+/** PCM layout a decoder must produce, so its samples can follow another stream on the same output line. */
+data class AudioOutputFormat(
+    val sampleRate: Int,
+    val channels: Int,
+)
+
 class AudioDecoder private constructor(
     val frameGrabber: FFmpegFrameGrabber,
     internal val inputStream: InputStream? = null,
+    requestedFormat: AudioOutputFormat? = null,
     private val copySamples: (Buffer?) -> ByteArray? = ::copyPcmSamples,
 ) {
     var wantVideo: Boolean = false
@@ -23,9 +30,12 @@ class AudioDecoder private constructor(
     constructor(
         path: String,
         headers: Map<String, String> = emptyMap(),
+        outputFormat: AudioOutputFormat? = null,
     ) : this(
         FFmpegFrameGrabber(path).apply {
             if (path.startsWith("http://") || path.startsWith("https://")) {
+                options["probesize"] = "262144"
+                options["analyzeduration"] = "500000"
                 options["reconnect"] = "1"
                 options["reconnect_streamed"] = "1"
                 options["reconnect_delay_max"] = "5"
@@ -44,29 +54,44 @@ class AudioDecoder private constructor(
             }
         },
         null,
+        outputFormat,
     )
 
     internal constructor(
         inputStream: InputStream,
         maximumSize: Int,
+        outputFormat: AudioOutputFormat? = null,
         copySamples: (Buffer?) -> ByteArray? = ::copyPcmSamples,
-    ) : this(FFmpegFrameGrabber(inputStream, maximumSize), inputStream, copySamples)
+    ) : this(
+        FFmpegFrameGrabber(inputStream, maximumSize).apply {
+            options["probesize"] = "262144"
+            options["analyzeduration"] = "500000"
+        },
+        inputStream,
+        outputFormat,
+        copySamples,
+    )
 
     init {
         try {
             frameGrabber.videoStream = if (wantVideo) -1 else -2
             frameGrabber.sampleFormat = AV_SAMPLE_FMT_S16
             frameGrabber.pixelFormat = AV_PIX_FMT_RGBA
+            requestedFormat?.let {
+                frameGrabber.sampleRate = it.sampleRate
+                frameGrabber.audioChannels = it.channels
+            }
             frameGrabber.start()
         } catch (error: Throwable) {
-            runCatching { frameGrabber.stop() }
-            runCatching { frameGrabber.release() }
+            val _ = runCatching { frameGrabber.stop() }
+            val _ = runCatching { frameGrabber.release() }
             throw error
         }
     }
 
     val sampleRate = frameGrabber.sampleRate
     val audioChannels = frameGrabber.audioChannels
+    val outputFormat = AudioOutputFormat(sampleRate, audioChannels)
 
     val duration = frameGrabber.getLengthInTime() / 1000
 
@@ -131,7 +156,7 @@ class AudioDecoder private constructor(
         get() = (frameGrabberInputStream() as? PlaybackPositionInput)?.streamFailure
 
     fun cancelPendingReads() {
-        frameGrabberInputStream()?.takeIf { it is PlaybackPositionInput }?.let { runCatching { it.close() } }
+        frameGrabberInputStream()?.takeIf { it is PlaybackPositionInput }?.let { val _ = runCatching { it.close() } }
     }
 
     fun close() {

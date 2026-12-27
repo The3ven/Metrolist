@@ -19,6 +19,7 @@ import com.metrolist.shared.deviceconnect.DcPlaybackSnapshot
 import com.metrolist.shared.deviceconnect.DcRepeatMode
 import com.metrolist.shared.deviceconnect.DeviceConnectDeviceType
 import com.metrolist.shared.deviceconnect.DeviceConnectManager
+import com.metrolist.shared.deviceconnect.isDeviceConnectShareable
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.MusicQueueSnapshot
 
@@ -28,9 +29,24 @@ object AndroidDeviceConnect {
     fun intercept(
         command: DcPlaybackCommand,
         expectedQueue: MusicQueueSnapshot? = null,
+        requireActiveSession: Boolean = false,
     ): Boolean =
-        manager.remote.intercept(command, expectedQueue = expectedQueue) ||
+        manager.remote.intercept(command, expectedQueue = expectedQueue, requireActiveSession = requireActiveSession) ||
             (AndroidListenTogetherManager.isGuestPlaybackLocked && command.action != DcPlaybackAction.VOLUME)
+
+    // A relative skip must never start playback on a paired default device.
+    internal fun interceptPreviousEpisode(
+        index: Int,
+        queue: MusicQueueSnapshot,
+    ): Boolean {
+        val remote = manager.remote
+        val session = remote.state.value.sessionId ?: return false
+        return remote.intercept(
+            DcPlaybackCommand(DcPlaybackAction.SELECT, index = index, expectedTrackRevision = remote.trackRevision),
+            expectedSessionId = session,
+            expectedQueue = queue,
+        )
+    }
 
     internal fun requiredLocalNetworkPermission(): String? = deviceConnectLocalNetworkPermission(Build.VERSION.SDK_INT)
 
@@ -83,4 +99,4 @@ internal fun canUseDeviceConnectTrack(
     song: SongItem,
     isFollowing: Boolean,
     requiresReload: Boolean,
-): Boolean = !(song.isLocal || song.id.startsWith("local_")) || (!isFollowing && !requiresReload)
+): Boolean = song.isDeviceConnectShareable || (!isFollowing && !requiresReload)

@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLocaleList
 import androidx.compose.ui.text.intl.Locale
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.uikit.LocalUIViewController
 import androidx.compose.ui.unit.LayoutDirection
 import com.metrolist.shared.settings.Settings
@@ -24,7 +25,6 @@ import com.metrolist.shared.utils.IosApplicationLog
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import kotlinx.cinterop.ExperimentalForeignApi
 import org.jetbrains.compose.resources.ComposeEnvironment
-import org.jetbrains.compose.resources.DefaultComposeEnvironment
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.InternalResourceApi
 import org.jetbrains.compose.resources.LanguageQualifier
@@ -32,6 +32,7 @@ import org.jetbrains.compose.resources.LocalComposeEnvironment
 import org.jetbrains.compose.resources.RegionQualifier
 import org.jetbrains.compose.resources.ResourceEnvironment
 import org.jetbrains.compose.resources.ScriptQualifier
+import org.jetbrains.compose.resources.getSystemResourceEnvironment
 import platform.Foundation.NSLocale
 import platform.Foundation.NSLocaleLanguageDirectionRightToLeft
 import platform.Foundation.NSNotificationCenter
@@ -50,7 +51,7 @@ private const val STATUS_BAR_VISIBILITY_NOTIFICATION = "com.metrolist.statusBarV
 @Composable
 actual fun IosAppearanceProvider(content: @Composable () -> Unit) {
     val settings = Settings.shared
-    val baseEnvironment = DefaultComposeEnvironment.rememberEnvironment()
+    val baseEnvironment = LocalComposeEnvironment.current.rememberEnvironment()
     val selectedLanguage = settings.appLanguage
     val systemLanguageTags = LocalLocaleList.current.map(Locale::toLanguageTag)
     val languageTag = resolveAppLanguageTag(selectedLanguage, systemLanguageTags)
@@ -62,24 +63,9 @@ actual fun IosAppearanceProvider(content: @Composable () -> Unit) {
         } else {
             LayoutDirection.Ltr
         }
-    val resourceEnvironment =
-        remember(languageTag, baseEnvironment) {
-            if (languageTag.isBlank()) {
-                null
-            } else {
-                val locale = Locale(languageTag)
-                ResourceEnvironment(
-                    LanguageQualifier(locale.language),
-                    ScriptQualifier(locale.script),
-                    RegionQualifier(localeRegionQualifier(languageTag)),
-                    baseEnvironment.theme,
-                    baseEnvironment.density,
-                )
-            }
-        }
     val composeEnvironment =
-        remember(resourceEnvironment) {
-            resourceEnvironment?.let(::FixedComposeEnvironment) ?: DefaultComposeEnvironment
+        remember(languageTag, baseEnvironment) {
+            FixedComposeEnvironment(appLanguageResourceEnvironment(languageTag, baseEnvironment) ?: baseEnvironment)
         }
 
     // Compose Resources has no public locale provider; this environment controls generated resources.
@@ -226,6 +212,30 @@ actual fun rememberIosLogExportAction(
             IosNativeFiles.shareTextFile(controller, "metrolist-diagnostics.txt", content)
         },
     )
+}
+
+@OptIn(ExperimentalResourceApi::class, InternalResourceApi::class)
+private fun appLanguageResourceEnvironment(
+    languageTag: String,
+    base: ResourceEnvironment,
+): ResourceEnvironment? {
+    if (languageTag.isBlank()) return null
+    val locale = Locale(languageTag)
+    return ResourceEnvironment(
+        LanguageQualifier(locale.language),
+        ScriptQualifier(locale.script),
+        RegionQualifier(localeRegionQualifier(languageTag)),
+        base.theme,
+        base.density,
+    )
+}
+
+// Resources for text shown outside Compose, such as system media controls, in the selected app language.
+@OptIn(ExperimentalResourceApi::class)
+internal fun iosAppResourceEnvironment(): ResourceEnvironment {
+    val system = getSystemResourceEnvironment()
+    val languageTag = resolveAppLanguageTag(Settings.shared.appLanguage, LocaleList.current.map(Locale::toLanguageTag))
+    return appLanguageResourceEnvironment(languageTag, system) ?: system
 }
 
 actual fun applyIosAppLanguage(language: String) {

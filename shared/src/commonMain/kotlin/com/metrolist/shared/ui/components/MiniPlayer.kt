@@ -79,8 +79,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import com.metrolist.shared.constants.MiniPlayerHeight
 import com.metrolist.shared.constants.ModernMiniPlayerHorizontalPadding
+import com.metrolist.shared.constants.classicMiniPlayerHeight
 import com.metrolist.shared.constants.modernMiniPlayerHeight
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.loading
@@ -94,7 +94,7 @@ import com.metrolist.shared.model.isVideoSong
 import com.metrolist.shared.model.previewThumbnailUrl
 import com.metrolist.shared.settings.MiniPlayerType
 import com.metrolist.shared.settings.Settings
-import com.metrolist.shared.settings.displayName
+import com.metrolist.shared.settings.displayNames
 import com.metrolist.shared.ui.components.images.AsyncImage
 import com.metrolist.shared.ui.design.expressive.components.ExpressiveMiniPlayer
 import com.metrolist.shared.ui.haptics.rememberMetrolistHaptics
@@ -129,7 +129,6 @@ fun MiniPlayer(
     onAddToPlaylist: (() -> Unit)? = null,
     canSkipNext: Boolean = true,
     canSkipPrevious: Boolean = true,
-    error: String? = null,
     isActive: Boolean = true,
     playbackEnabled: Boolean = true,
 ) {
@@ -198,7 +197,7 @@ fun MiniPlayer(
         modifier =
             modifier
                 .fillMaxWidth()
-                .height(if (isModern) modernMiniPlayerHeight(LocalDensity.current) else MiniPlayerHeight)
+                .height(if (isModern) modernMiniPlayerHeight(LocalDensity.current) else classicMiniPlayerHeight())
                 .padding(horizontal = if (isModern) ModernMiniPlayerHorizontalPadding else 0.dp)
                 .graphicsLayer {
                     translationX = dragOffsetX
@@ -407,7 +406,7 @@ fun MiniPlayer(
                         )
 
                         Text(
-                            text = song.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: "",
+                            text = song.artists.displayNames(),
                             color = secondaryContentColor,
                             fontSize = 11.sp,
                             lineHeight = 14.sp,
@@ -454,15 +453,17 @@ fun MiniPlayer(
                             text = song.title,
                             color = contentColor,
                             fontSize = 13.sp,
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = marqueeModifier,
                         )
                         Text(
-                            text = song.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: "",
+                            text = song.artists.displayNames(),
                             color = secondaryContentColor,
                             fontSize = 11.sp,
+                            lineHeight = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = marqueeModifier,
@@ -470,7 +471,7 @@ fun MiniPlayer(
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.Absolute.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
@@ -526,8 +527,7 @@ fun MiniPlayer(
                             .drawWithContent {
                                 drawContent()
                                 val width = size.width * progress()
-                                val left = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
-                                drawRect(progressColor, topLeft = Offset(left, 0f), size = Size(width, size.height))
+                                drawRect(progressColor, size = Size(width, size.height))
                             },
                 )
             }

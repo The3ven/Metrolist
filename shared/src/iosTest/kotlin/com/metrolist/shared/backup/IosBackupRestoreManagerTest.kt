@@ -157,15 +157,19 @@ class IosBackupRestoreManagerTest {
                     }
                 }
                 val database = getIosDatabaseBuilder(target.toString()).build()
+                val previousSettings = Settings.sharedOverrideForTest()
                 try {
-                    IosBackupRestoreManager(target.toString(), Settings(MapSettings()))
-                        .importForeignBackup(archive.toString(), database)
-                        .getOrThrow()
+                    Settings.replaceSharedForTest(Settings(MapSettings()))
+                    val _ =
+                        IosBackupRestoreManager(target.toString())
+                            .importForeignBackup(archive.toString(), database)
+                            .getOrThrow()
                     assertTrue(database.dao().getSongById("abcdefghijk") != null)
                     assertTrue(database.dao().findPlaylistByName("Companion only") != null)
                     assertEquals("Star & Artist", database.dao().getArtistById("UCstarred")?.name)
                     assertEquals(null, database.dao().getArtistById("UCstarred")?.thumbnailUrl)
                 } finally {
+                    Settings.replaceSharedForTest(previousSettings)
                     database.close()
                 }
             } finally {

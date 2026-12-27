@@ -111,6 +111,7 @@ import com.metrolist.shared.generated.resources.import_error_details_summary
 import com.metrolist.shared.generated.resources.import_error_details_title
 import com.metrolist.shared.generated.resources.import_error_empty_playlist
 import com.metrolist.shared.generated.resources.import_error_file_read_failed
+import com.metrolist.shared.generated.resources.import_error_search_limited
 import com.metrolist.shared.generated.resources.import_paste_amazon_hint
 import com.metrolist.shared.generated.resources.import_paste_amazon_prompt
 import com.metrolist.shared.generated.resources.import_paste_apple_music_hint
@@ -157,6 +158,7 @@ import com.metrolist.shared.generated.resources.restore_replaces_data
 import com.metrolist.shared.generated.resources.restoring_backup
 import com.metrolist.shared.generated.resources.sensitive_backup
 import com.metrolist.shared.generated.resources.youtube_music
+import com.metrolist.shared.musiclink.PendingPlaylistImport
 import com.metrolist.shared.playlistimport.ImportErrorKey
 import com.metrolist.shared.playlistimport.ImportException
 import com.metrolist.shared.playlistimport.ImportProgressState
@@ -448,7 +450,8 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
                                         Res.string.import_error_details_summary,
                                         completed.unresolvedTracks.size,
                                     )
-                                errorDetails = summary to completed.unresolvedTracks
+                                val reason = if (completed.searchLimited) "\n" + getString(Res.string.import_error_search_limited) else ""
+                                errorDetails = summary + reason to completed.unresolvedTracks
                             }
                         }.onFailure { err ->
                             val failMsg = importErrorMessage(err)
@@ -526,6 +529,14 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
                 liveProgressState = ImportProgressState.Idle
             }
         }
+    }
+
+    val pendingPlaylistLink by PendingPlaylistImport.url.collectAsState()
+    val activeImport by PlaylistImportStatusManager.activeImport.collectAsState()
+    // Loading another playlist would cancel a running import, or replace the playlist behind an open duplicate warning.
+    val canLoadPlaylist = !isBusy && activeImport?.isRunning != true && duplicateWarning == null
+    LaunchedEffect(pendingPlaylistLink, canLoadPlaylist) {
+        if (pendingPlaylistLink != null && canLoadPlaylist) PendingPlaylistImport.take()?.let(::handleLinkOrTextSubmitted)
     }
 
     fun openLinkOrTextInput(

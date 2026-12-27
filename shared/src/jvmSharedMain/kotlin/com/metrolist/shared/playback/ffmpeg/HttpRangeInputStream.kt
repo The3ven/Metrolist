@@ -46,9 +46,12 @@ private const val DEFAULT_CHUNK_SIZE = 4_194_304
 private const val DEFAULT_STARTUP_REQUEST_TIMEOUT_MS = 15_000L
 private const val DEFAULT_REQUEST_TIMEOUT_MS = 20_000L
 private const val DEFAULT_ESTIMATED_MEDIA_SIZE = 100_000_000L
-private const val MAX_CONCURRENT_CHUNK_REQUESTS = 3
-private const val MAX_CACHED_CHUNKS = 4
+private const val MAX_CONCURRENT_CHUNK_REQUESTS = 2
+private const val MAX_CACHED_CHUNKS = 2
 private const val MAX_URL_RENEWALS = 2
+private const val MAX_TRANSIENT_RETRIES = 4
+private const val TRANSIENT_RETRY_BASE_DELAY_MS = 200L
+private const val TRANSIENT_RETRY_MAX_DELAY_MS = 2_000L
 
 internal val directMediaHttpClient =
     sharedOkHttpClient
@@ -385,15 +388,18 @@ class HttpRangeInputStream(
         currentChunkLen: Long,
     ) {
         prefetchJob?.cancel()
+        // The next read waits for the whole prefetched range, so the range grows with the measured transfer rate.
+        val prefetchSize =
+            if (targetRequestDurationMs == null) chunkSize else minOf(demandChunkLimit.toLong(), currentChunkLen * 2L).toInt()
         val prefetchStarts = mutableListOf<Long>()
         var nextStart = currentStart + currentChunkLen
-        for (i in 0 until 3) {
+        for (i in 0 until MAX_CACHED_CHUNKS) {
             if (mediaSize > 0L && nextStart >= mediaSize) break
-            val isCached = synchronized(chunkCache) { chunkCache.containsKey(nextStart) }
-            if (!isCached) {
+            val cachedSize = synchronized(chunkCache) { chunkCache[nextStart]?.size }
+            if (cachedSize == null) {
                 prefetchStarts.add(nextStart)
             }
-            nextStart += chunkSize.toLong()
+            nextStart += (cachedSize ?: prefetchSize).toLong()
         }
         if (prefetchStarts.isNotEmpty()) {
             prefetchJob =
@@ -401,7 +407,7 @@ class HttpRangeInputStream(
                     for (start in prefetchStarts) {
                         if (closed) break
                         try {
-                            getOrDownloadChunk(start, chunkSize)
+                            getOrDownloadChunk(start, prefetchSize)
                         } catch (_: CancellationException) {
                             break
                         } catch (_: Exception) {
@@ -421,7 +427,7 @@ class HttpRangeInputStream(
             chunkCache[start] = bytes
             while (chunkCache.size > MAX_CACHED_CHUNKS) {
                 val iterator = chunkCache.entries.iterator()
-                iterator.next()
+                val _ = iterator.next()
                 iterator.remove()
             }
         }
@@ -454,8 +460,15 @@ class HttpRangeInputStream(
             "Chunk #$reqNum START: range=$start-$end expected=$expected timeout=${timeoutMs}ms",
         )
 
-        for (attempt in 0..1) {
+        for (attempt in 0..MAX_TRANSIENT_RETRIES) {
             if (closed) break
+            if (attempt > 0) {
+                cacheCapture?.read(start, expected)?.let { bytes ->
+                    Logger.d("HttpRange", "Chunk #$reqNum LOCAL (retry): range=$start-$end size=${bytes.size}")
+                    failure = null
+                    return bytes
+                }
+            }
             val request = mediaRequest
             val requestUrl = request.url
             val headersForRequest = request.headers
@@ -523,7 +536,7 @@ class HttpRangeInputStream(
                                     val bytes = source.buffer.readByteArray()
                                     bodyDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - bodyStart)
                                     if (bytes.isEmpty() || (responseSize >= 0L && bytes.size.toLong() != responseSize)) {
-                                        throw HttpRangeProtocolException("Direct media response is truncated")
+                                        throw HttpRangeProtocolException("Direct media response is truncated", retryable = true)
                                     }
                                     val verifiedTotal = total ?: bytes.size.toLong().takeIf { response.code == 200 }
                                     verifiedTotal?.let { mediaSize = it }
@@ -596,9 +609,13 @@ class HttpRangeInputStream(
                     failure = e
                     throw e
                 }
-                if (attempt < 1 && !closed) {
+                if (e is HttpRangeProtocolException && !e.retryable) {
+                    break
+                }
+                if (attempt < MAX_TRANSIENT_RETRIES && !closed) {
                     try {
-                        delay(((attempt + 1) * 200L).milliseconds)
+                        val backoffMs = (TRANSIENT_RETRY_BASE_DELAY_MS shl attempt).coerceAtMost(TRANSIENT_RETRY_MAX_DELAY_MS)
+                        delay(backoffMs.milliseconds)
                     } catch (_: CancellationException) {
                         break
                     }
@@ -649,18 +666,18 @@ class HttpRangeInputStream(
             true
         }
     }
-
-    private suspend fun Call.executeCancellable(readResponse: (Response) -> ByteArray): ByteArray =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { cancel() }
-            try {
-                val bytes = execute().use(readResponse)
-                if (continuation.isActive) continuation.resume(bytes)
-            } catch (error: Throwable) {
-                if (continuation.isActive) continuation.resumeWithException(error)
-            }
-        }
 }
+
+internal suspend fun <T> Call.executeCancellable(readResponse: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        try {
+            val result = execute().use(readResponse)
+            if (continuation.isActive) continuation.resume(result)
+        } catch (error: Throwable) {
+            if (continuation.isActive) continuation.resumeWithException(error)
+        }
+    }
 
 internal fun checkBounds(
     buffer: ByteArray,
@@ -690,4 +707,5 @@ internal class HttpMediaStatusException(
 
 private class HttpRangeProtocolException(
     message: String,
+    val retryable: Boolean = false,
 ) : IOException(message)

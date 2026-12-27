@@ -6,18 +6,19 @@ import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.LocalRippleThemeConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material3.RippleThemeConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusEventModifierNode
+import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -30,12 +31,27 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.TraversableNode
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.traverseAncestors
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.theme.contrastRatio
 import kotlinx.coroutines.launch
+
+private val FocusRingRippleTheme =
+    RippleThemeConfiguration(
+        RippleThemeConfiguration.Focus.InsetRing(
+            outerStrokeInset = 0.dp,
+            outerStrokeWidth = 3.dp,
+            innerStrokeInset = 3.dp,
+            innerStrokeWidth = 2.dp,
+        ),
+    )
 
 @Composable
 fun FocusOutlineProvider(
@@ -56,7 +72,26 @@ fun FocusOutlineProvider(
                 fallback
             }
         }
-    CompositionLocalProvider(LocalIndication provides indication, content = content)
+    // Material controls ignore LocalIndication and only tint when focused, which is hard to see across a room.
+    val rippleTheme = LocalRippleThemeConfiguration.current
+    val rippleConfiguration = LocalRippleConfiguration.current
+    CompositionLocalProvider(
+        LocalIndication provides indication,
+        LocalRippleThemeConfiguration provides if (enabled) FocusRingRippleTheme else rippleTheme,
+        LocalRippleConfiguration provides
+            if (enabled) {
+                RippleConfiguration(
+                    focus =
+                        RippleConfiguration.Focus.InsetRing(
+                            outerStrokeColor = colors.primary,
+                            innerStrokeColor = colors.onPrimary,
+                        ),
+                )
+            } else {
+                rippleConfiguration
+            },
+        content = content,
+    )
 }
 
 @Composable
@@ -68,20 +103,96 @@ fun Modifier.focusOutline(
 ): Modifier {
     val colors = MaterialTheme.colorScheme
     val contrastColor =
-        if (contrastRatio(color, colors.primary) > contrastRatio(color, colors.onPrimary)) {
-            colors.primary
-        } else {
-            colors.onPrimary
-        }
-    val inputModeManager = LocalInputModeManager.current
-    var targetFocused by remember { mutableStateOf(false) }
-    return onFocusChanged { targetFocused = it.isFocused }
-        .drawWithContent {
-            drawContent()
-            if ((focused ?: targetFocused) && inputModeManager.inputMode == InputMode.Keyboard) {
-                drawFocusOutline(shape, color, contrastColor, borderWidth)
+        when (color) {
+            colors.primary -> {
+                colors.onPrimary
+            }
+
+            colors.onPrimary -> {
+                colors.primary
+            }
+
+            else -> {
+                if (contrastRatio(color, colors.primary) > contrastRatio(color, colors.onPrimary)) {
+                    colors.primary
+                } else {
+                    colors.onPrimary
+                }
             }
         }
+    val inputModeManager = LocalInputModeManager.current
+    return then(FocusOutlineElement(shape, color, contrastColor, borderWidth, focused, inputModeManager))
+}
+
+/** Outlines a Material control, except on TV, where its indication already draws a ring. */
+@Composable
+fun Modifier.materialFocusOutline(shape: Shape): Modifier = if (LocalIsTv.current) this else focusOutline(shape)
+
+private data class FocusOutlineElement(
+    val shape: Shape,
+    val color: Color,
+    val contrastColor: Color,
+    val borderWidth: Dp,
+    val focused: Boolean?,
+    val inputModeManager: InputModeManager,
+) : ModifierNodeElement<FocusOutlineNode>() {
+    override fun create(): FocusOutlineNode = FocusOutlineNode(shape, color, contrastColor, borderWidth, focused, inputModeManager)
+
+    override fun update(node: FocusOutlineNode) {
+        val changed =
+            node.shape != shape ||
+                node.color != color ||
+                node.contrastColor != contrastColor ||
+                node.borderWidth != borderWidth ||
+                node.focused != focused ||
+                node.inputModeManager != inputModeManager
+        node.shape = shape
+        node.color = color
+        node.contrastColor = contrastColor
+        node.borderWidth = borderWidth
+        node.focused = focused
+        node.inputModeManager = inputModeManager
+        if (changed) node.invalidateDraw()
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "focusOutline"
+    }
+}
+
+private object FocusOutlineKey
+
+private class FocusOutlineNode(
+    var shape: Shape,
+    var color: Color,
+    var contrastColor: Color,
+    var borderWidth: Dp,
+    var focused: Boolean?,
+    var inputModeManager: InputModeManager,
+) : Modifier.Node(),
+    FocusEventModifierNode,
+    DrawModifierNode,
+    TraversableNode {
+    override val traverseKey: Any get() = FocusOutlineKey
+
+    private var targetFocused = false
+
+    val isOutlined: Boolean get() = focused ?: targetFocused
+
+    override fun onFocusEvent(focusState: FocusState) {
+        val isFocused = focusState.isFocused
+        if (targetFocused != isFocused) {
+            targetFocused = isFocused
+            invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (isOutlined && inputModeManager.inputMode == InputMode.Keyboard) {
+            drawFocusOutline(shape, color, contrastColor, borderWidth)
+        }
+    }
 }
 
 private fun DrawScope.drawFocusOutline(
@@ -146,8 +257,18 @@ private class FocusOutlineIndicationNode(
         if (pressInteractions.isNotEmpty()) {
             drawRoundRect(color.value.copy(alpha = 0.18f), cornerRadius = CornerRadius(12.dp.toPx()))
         }
-        if (focusInteractions.isNotEmpty() && inputModeManager.inputMode == InputMode.Keyboard) {
+        if (focusInteractions.isNotEmpty() && inputModeManager.inputMode == InputMode.Keyboard && !hasOwnOutline()) {
             drawFocusOutline(shape, color.value, contrastColor.value)
         }
+    }
+
+    /** Whether the focused item already has a [focusOutline] in its own shape, which a second ring would not line up with. */
+    private fun hasOwnOutline(): Boolean {
+        var found = false
+        traverseAncestors(FocusOutlineKey) { node ->
+            found = (node as FocusOutlineNode).isOutlined
+            !found
+        }
+        return found
     }
 }

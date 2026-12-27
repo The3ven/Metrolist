@@ -3,6 +3,7 @@ package com.metrolist.shared.youtube.playback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class PlaybackNetworkState(
     val scope: String,
@@ -13,6 +14,9 @@ data class PlaybackNetworkState(
         require(scope.length <= 128) { "Network scope is too long" }
         require(scope.none { it.isWhitespace() }) { "Network scope must be normalized" }
     }
+
+    /** Separates stored state per network and by whether that network was validated. */
+    internal val connectivityScope: String get() = "$scope:${if (connected) "validated" else "offline"}"
 }
 
 object PlaybackNetworkStateStore {
@@ -23,6 +27,7 @@ object PlaybackNetworkStateStore {
         get() = _state.value
 
     fun publish(state: PlaybackNetworkState) {
-        _state.value = state
+        // Each transition gets a distinct instance, even when a publisher restores an earlier snapshot.
+        _state.update { current -> if (current == state) current else state.copy() }
     }
 }

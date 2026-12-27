@@ -43,10 +43,12 @@ import androidx.compose.ui.window.DialogProperties
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.brand_better_lyrics
 import com.metrolist.shared.generated.resources.brand_kugou
+import com.metrolist.shared.generated.resources.brand_limusic
 import com.metrolist.shared.generated.resources.brand_lrclib
 import com.metrolist.shared.generated.resources.brand_lrcred
 import com.metrolist.shared.generated.resources.brand_lyprio
 import com.metrolist.shared.generated.resources.brand_paxsenix
+import com.metrolist.shared.generated.resources.brand_simpmusic
 import com.metrolist.shared.generated.resources.brand_unison
 import com.metrolist.shared.generated.resources.choose_lyrics
 import com.metrolist.shared.generated.resources.close
@@ -131,13 +133,13 @@ fun LyricsProviderDialog(
                                         modifier =
                                             Modifier
                                                 .fillMaxWidth()
-                                                .tvFocusHighlight()
+                                                .tvFocusHighlight(outlined = true)
                                                 .clickable { search.toggle(group.provider) }
                                                 .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(providerName(group.provider), style = MaterialTheme.typography.titleMedium)
+                                            Text(lyricsProviderName(group.provider), style = MaterialTheme.typography.titleMedium)
                                             Text(
                                                 providerCapabilities(group.provider, group.results.orEmpty()),
                                                 style = MaterialTheme.typography.bodySmall,
@@ -194,7 +196,7 @@ private fun LyricsResultCard(
             Modifier
                 .fillMaxWidth()
                 .animateContentSize()
-                .tvFocusHighlight()
+                .tvFocusHighlight(outlined = true)
                 .clickable(onClick = onSelect)
                 .padding(12.dp),
         ) {
@@ -282,7 +284,7 @@ private fun ProviderLoadingRows() {
 }
 
 @Composable
-private fun providerName(provider: LyricsProvider): String =
+internal fun lyricsProviderName(provider: LyricsProvider): String =
     stringResource(
         when (provider) {
             LyricsProvider.USER -> Res.string.lyrics_provider_user
@@ -290,12 +292,14 @@ private fun providerName(provider: LyricsProvider): String =
             LyricsProvider.BETTERLYRICS -> Res.string.brand_better_lyrics
             LyricsProvider.LRCRED -> Res.string.brand_lrcred
             LyricsProvider.UNISON -> Res.string.brand_unison
+            LyricsProvider.LIMUSIC -> Res.string.brand_limusic
             LyricsProvider.LRCLIB -> Res.string.brand_lrclib
             LyricsProvider.KUGOU -> Res.string.brand_kugou
             LyricsProvider.PAXSENIX -> Res.string.brand_paxsenix
             LyricsProvider.YOUTUBESUBTITLE -> Res.string.lyrics_youtube_captions
             LyricsProvider.YOUTUBE -> Res.string.youtube_music
-            LyricsProvider.AUTO, LyricsProvider.SIMPMUSIC -> error("Provider is not in the manual source list: $provider")
+            LyricsProvider.SIMPMUSIC -> Res.string.brand_simpmusic
+            LyricsProvider.AUTO -> error("Provider is not in the manual source list: $provider")
         },
     )
 

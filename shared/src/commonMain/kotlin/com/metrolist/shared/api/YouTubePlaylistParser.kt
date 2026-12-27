@@ -17,6 +17,31 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 internal object YouTubePlaylistParser {
+    private val customPlaylistCover = Regex("""https://i\.ytimg\.com/pl_c/(PL[\w-]+)/studio_square_thumbnail\.jpg""")
+
+    fun customCoverPlaylistId(url: String): String? =
+        customPlaylistCover.matchEntire(url.substringBefore('?').substringBefore('#'))?.groupValues?.get(1)
+
+    fun microformatThumbnail(response: BrowseResponse): String? =
+        response.microformat
+            ?.get("microformatDataRenderer")
+            .asObject()
+            ?.get("thumbnail")
+            .thumbnailUrl()
+
+    // Whether YouTube sent a playlist header. parsePlaylistSections adds a display header whenever anything parsed, so an
+    // alert-only response would look like a playlist there.
+    fun hasPlaylistHeader(response: BrowseResponse): Boolean {
+        val header = response.header
+        return header?.musicEditablePlaylistDetailHeaderRenderer != null ||
+            header?.musicDetailHeaderRenderer != null ||
+            header?.musicResponsiveHeaderRenderer != null ||
+            listOfNotNull(
+                response.contents?.singleColumnBrowseResultsRenderer,
+                response.contents?.twoColumnBrowseResultsRenderer,
+            ).any { it.findAllObjects("musicResponsiveHeaderRenderer").isNotEmpty() }
+    }
+
     fun parsePlaylistSections(
         response: BrowseResponse,
         parsed: YouTubeResponseParser.ParsedBrowse,
@@ -52,7 +77,7 @@ internal object YouTubePlaylistParser {
         val thumbnail =
             headers.firstNotNullOfOrNull { it["thumbnail"].thumbnailUrl() }
                 ?: editable?.get("thumbnail").thumbnailUrl()
-                ?: microformat?.get("thumbnail").thumbnailUrl()
+                ?: microformatThumbnail(response)
         val description =
             headers.firstNotNullOfOrNull { it["description"].descriptionText() }
                 ?: editable?.get("description").descriptionText()

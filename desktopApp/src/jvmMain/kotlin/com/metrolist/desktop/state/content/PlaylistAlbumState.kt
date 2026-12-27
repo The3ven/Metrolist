@@ -51,11 +51,13 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.ui.navigation.Screen
+import com.metrolist.shared.utils.runCatchingCancellable
 import com.metrolist.shared.youtube.logging.YtLogger
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.drop
@@ -589,7 +591,6 @@ object PlaylistAlbumState {
                 withContext(Dispatchers.IO) {
                     setStoredPlaylistCover(
                         database,
-                        GlobalYouTubeRepository.instance,
                         id,
                         coverUrl,
                         playlistData["header"]?.firstOrNull() as? PlaylistItem,
@@ -743,8 +744,14 @@ object PlaylistAlbumState {
         val pending = pendingPlaylistReorder ?: return
         pendingPlaylistReorder = null
         isPlaylistReordering = true
+        val olderLoad = playlistLoadJob?.takeIf { it.isActive && selectedPlaylistId == pending.playlistId }
         AppState.scope.launch {
             try {
+                // A load that started before this move would store the old order over it.
+                if (olderLoad != null) {
+                    olderLoad.cancelAndJoin()
+                    if (playlistLoadJob === olderLoad) isPlaylistLoading = false
+                }
                 val result =
                     withContext(Dispatchers.IO) {
                         try {
@@ -788,6 +795,24 @@ object PlaylistAlbumState {
         }
     }
 
+    suspend fun getPlaylistSuggestions(): YouTubeRepository.PlaylistSuggestions? {
+        val id = selectedPlaylistId ?: return null
+        return withContext(Dispatchers.IO) {
+            val remoteId =
+                database.dao().findPlaylistEntity(id)?.browseId
+                    ?: id.takeUnless { it.startsWith("LP") }
+                    ?: return@withContext null
+            try {
+                GlobalYouTubeRepository.instance.getPlaylistSuggestions(remoteId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                YtLogger.e("PlaylistSuggestions", "Playlist suggestions failed type=${error::class.simpleName}")
+                null
+            }
+        }
+    }
+
     fun addSong(
         song: SongItem,
         allowDuplicate: Boolean,
@@ -797,11 +822,12 @@ object PlaylistAlbumState {
             selectedPlaylistId
                 ?: return onResult(Result.failure(IllegalStateException("Playlist is unavailable")))
         AppState.scope.launch {
+            var stored = false
             val result =
                 try {
                     withContext(Dispatchers.IO) {
-                        val entity = database.dao().findPlaylistEntity(playlistId)
-                        if (entity != null || playlistId.startsWith("LP")) {
+                        stored = database.dao().findPlaylistEntity(playlistId) != null || playlistId.startsWith("LP")
+                        if (stored) {
                             addSongToStoredPlaylist(database, GlobalYouTubeRepository.instance, playlistId, song, allowDuplicate)
                         } else {
                             GlobalYouTubeRepository.instance.addToPlaylist(playlistId, song.id, allowDuplicate = allowDuplicate)
@@ -813,23 +839,32 @@ object PlaylistAlbumState {
                     Result.failure(e)
                 }
             if (result.isSuccess && selectedPlaylistId == playlistId) {
-                fetchPlaylistData(playlistId, pendingPlaylistThumbnail, addToHistory = false, forceRefresh = true)
+                fetchPlaylistData(playlistId, pendingPlaylistThumbnail, addToHistory = false, forceRefresh = !stored)
             }
             onResult(result)
         }
     }
 
     fun playAlbum(albumId: String) {
+        val generation = PlayerState.reserveExplicitPlaybackGeneration()
+        val replacementGeneration = PlayerState.playbackReplacementGeneration
         AppState.scope.launch(Dispatchers.IO) {
-            try {
-                val albumPage = GlobalYouTubeRepository.instance.getAlbum(albumId)
-                val songs = albumPage?.songs ?: emptyList()
-                if (songs.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        PlayerState.playTrack(songs.first(), songs)
-                    }
+            val songs =
+                runCatchingCancellable { GlobalYouTubeRepository.instance.getAlbum(albumId)?.songs }
+                    .getOrNull()
+                    .orEmpty()
+            withContext(Dispatchers.Main) {
+                if (generation != PlayerState.explicitPlaybackGeneration) return@withContext
+                if (songs.isEmpty()) {
+                    AppState.snackbarHostState.showSnackbar(getString(Res.string.error_occurred))
+                } else {
+                    PlayerState.playTrack(
+                        songs.first(),
+                        songs,
+                        advanceGeneration = false,
+                        expectedReplacementGeneration = replacementGeneration,
+                    )
                 }
-            } catch (e: Exception) {
             }
         }
     }

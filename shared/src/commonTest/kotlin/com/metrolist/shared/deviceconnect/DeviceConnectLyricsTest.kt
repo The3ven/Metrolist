@@ -83,4 +83,13 @@ class DeviceConnectLyricsTest {
             assertEquals(LyricsPayload("song"), payload(LyricsEntry(1_000, "\u0C95"), LyricsEntry(2_000, "\u0C96")))
             assertEquals(LyricsPayload("song"), payload())
         }
+
+    @Test
+    fun displaysReceivePlaybackWithoutPitchSupport() {
+        val info = DeviceInfoPayload("id", "name", "model", playbackVersion = 5, supportsPlaybackClock = true)
+        assertEquals(0, negotiatedPlaybackVersion(info))
+        assertEquals(5, negotiatedPlaybackVersion(info.copy(supportsPlaybackPitch = true)))
+        assertEquals(5, negotiatedPlaybackVersion(info.copy(supportsLyrics = true)))
+        assertEquals(0, negotiatedPlaybackVersion(info.copy(supportsPlaybackClock = false, supportsLyrics = true)))
+    }
 }

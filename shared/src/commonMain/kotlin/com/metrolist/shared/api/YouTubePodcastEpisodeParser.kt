@@ -1,10 +1,13 @@
 package com.metrolist.shared.api
 
+import com.metrolist.innertubex.models.response.PlayerResponse
 import com.metrolist.shared.api.YouTubeResponseParser.parseItem
 import com.metrolist.shared.model.ArtistTiny
 import com.metrolist.shared.model.EpisodeItem
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.toSongItem
+import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -17,7 +20,31 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
+private val yearRegex = Regex("\\d{4}")
+
 internal object YouTubePodcastEpisodeParser {
+    fun publisherAudio(
+        response: PlayerResponse,
+        videoId: String,
+    ): PlayerResponse.StreamingData.Format? {
+        if (response.playabilityStatus.status != "OK" || response.videoDetails?.videoId != videoId) return null
+        val data = response.streamingData ?: return null
+        val formats = data.formats.orEmpty() + data.adaptiveFormats
+        val audio = formats.filter { it.isAudio && it.mimeType.startsWith("audio/", ignoreCase = true) }
+        // A YouTube rendition or cipher belongs to the normal extractor.
+        for (format in audio) {
+            val value = format.url ?: return null
+            val url = runCatching { Url(value) }.getOrNull() ?: return null
+            val host = url.host.lowercase().trimEnd('.')
+            if (url.protocol != URLProtocol.HTTPS || host == "googlevideo.com" || host.endsWith(".googlevideo.com") ||
+                host == "youtube.com" || host.endsWith(".youtube.com")
+            ) {
+                return null
+            }
+        }
+        return audio.maxByOrNull { it.bitrate }
+    }
+
     internal fun parseNewPodcastEpisodes(response: JsonObject): List<SongItem> {
         val episodes = mutableListOf<SongItem>()
 
@@ -87,7 +114,7 @@ internal object YouTubePodcastEpisodeParser {
                 ?.jsonObject
                 ?.get("url")
                 ?.let { stringValue(it) }
-                ?.replace(Regex("=w\\d+-h\\d+.*$"), "=s0")
+                ?.withThumbnailSize("s0")
         }
 
         fun fallbackRdpnItem(element: JsonObject): SongItem? {
@@ -129,7 +156,7 @@ internal object YouTubePodcastEpisodeParser {
                                 Regex(
                                     "(?i)^(?:today|yesterday|just now|\\d+\\s+(?:minute|minutes|hour|hours|day|days|week|weeks|month|months|year|years)\\s+ago|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\s+\\d{1,2}(?:,\\s*\\d{4})?|\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})$",
                                 ),
-                            ) || name.matches(Regex("\\d{4}"))
+                            ) || name.matches(yearRegex)
                         if (name.isBlank() || name == "•" || name == "|" || isDate) return@mapNotNull null
                         ArtistTiny(
                             runObject["navigationEndpoint"]

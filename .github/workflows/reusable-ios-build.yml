@@ -3,8 +3,18 @@ name: Reusable iOS Build
 on:
   workflow_call:
     inputs:
+      flex-scheduling:
+        description: Queue nightly builds on spare Blacksmith capacity
+        required: false
+        default: false
+        type: boolean
+      app-version:
+        description: Override the shared app version with nightly commit metadata
+        required: false
+        default: ''
+        type: string
       run-verification:
-        description: Run tests and launch checks, disabled only after the release gate succeeds
+        description: Run simulator tests separately from IPA packaging
         required: false
         default: true
         type: boolean
@@ -19,7 +29,7 @@ on:
         default: Metrolist-iOS-IPA
         type: string
       build-ipa:
-        description: Build the IPA for stable releases
+        description: Build the IPA for releases and nightlies
         required: false
         default: false
         type: boolean
@@ -56,13 +66,13 @@ jobs:
   build-ios:
     name: Validate iOS
     if: inputs.run-verification
-    runs-on: blacksmith-6vcpu-macos-latest
+    runs-on: ${{ inputs.flex-scheduling && 'blacksmith-6vcpu-macos-27;scheduling=flex' || 'blacksmith-6vcpu-macos-27' }}
     timeout-minutes: 45
     env:
       LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
       LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
       GRADLE_OPTS: >-
-        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=60.0 -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=60.0"
+        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=60.0 -XX:ReservedCodeCacheSize=512m -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=60.0"
       ORG_GRADLE_PROJECT_org.gradle.workers.max: "2"
     steps:
       - name: Check out repository
@@ -141,7 +151,7 @@ jobs:
           devices = json.load(sys.stdin)["devices"]
           print(next(device["udid"] for runtime, items in devices.items() if ".iOS-" in runtime for device in items if device["name"].startswith("iPhone")))')
           xcrun simctl bootstatus "$device" -b
-          ./gradlew :shared:iosSimulatorArm64Test --device "$device" -Pmetrolist.sourceRevision=
+          ./gradlew :shared:iosSimulatorArm64Test --device "$device"
 
       - name: Shut down iOS simulator
         if: always()
@@ -158,13 +168,13 @@ jobs:
   package-ios:
     name: Package iOS IPA
     if: inputs.build-ipa || inputs.upload-artifact || inputs.staging-release-tag != ''
-    runs-on: blacksmith-6vcpu-macos-latest
+    runs-on: ${{ inputs.flex-scheduling && 'blacksmith-6vcpu-macos-27;scheduling=flex' || 'blacksmith-6vcpu-macos-27' }}
     timeout-minutes: 45
     env:
       LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
       LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
       GRADLE_OPTS: >-
-        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=60.0 -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=60.0"
+        -Dorg.gradle.jvmargs="-XX:MaxRAMPercentage=60.0 -XX:ReservedCodeCacheSize=512m -XX:+UseParallelGC -Dkotlin.daemon.jvm.options=-XX:MaxRAMPercentage=60.0"
       ORG_GRADLE_PROJECT_org.gradle.workers.max: "2"
     steps:
       - name: Check out repository
@@ -180,6 +190,12 @@ jobs:
           persist-configuration-cache: 'false'
           cache-read-only: ${{ inputs.cache-read-only }}
           cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+
+      - name: Set nightly app version
+        if: inputs.app-version != ''
+        env:
+          APP_VERSION_OVERRIDE: ${{ inputs.app-version }}
+        run: echo "ORG_GRADLE_PROJECT_appVersion=$APP_VERSION_OVERRIDE" >> "$GITHUB_ENV"
 
       - name: Fingerprint Kotlin Native toolchain
         id: native-toolchain
@@ -242,15 +258,15 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SENTRY_AUTH_TOKEN" || { echo "SENTRY_AUTH_TOKEN is required when Sentry upload is enabled" >&2; exit 1; }
-          version="3.8.2"
+          version="3.8.4"
           case "$RUNNER_ARCH" in
             ARM64)
               asset="sentry-cli-Darwin-arm64"
-              sha256="c80d92b6d34eb64fe7402f56cc7968fbb15aab1c763254ad428b55cc98ec7dcf"
+              sha256="fb14923cff95ee5192459e56169b1278bcea575817702b549d3f9c34c25e09f4"
               ;;
             X64)
               asset="sentry-cli-Darwin-x86_64"
-              sha256="084591ee1f0a43ba8696ccde30d4a79cd9a70d0fa294c5a10143a340f8f332ff"
+              sha256="11689b71943f38ea669d53b539a6ce863eff21605e52243deca164893c04ed75"
               ;;
             *)
               echo "Unsupported runner architecture: $RUNNER_ARCH" >&2
@@ -265,7 +281,7 @@ jobs:
           [[ "${actual_sha256%% *}" == "$sha256" ]]
           chmod +x "$cli"
           dsyms="iosApp/build/Metrolist.xcarchive/dSYMs"
-          find "$dsyms" -maxdepth 1 -name '*.dSYM' | grep -q . || { echo "No dSYMs in $dsyms" >&2; exit 1; }
+          find "$dsyms" -maxdepth 1 -name '*.dSYM' | grep . >/dev/null || { echo "No dSYMs in $dsyms" >&2; exit 1; }
           "$cli" debug-files upload \
             --org metrolistgroup \
             --project metrolist-kmp \

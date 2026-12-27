@@ -43,11 +43,9 @@ import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -121,14 +119,14 @@ internal fun WavyProgress(
     gapSize: Dp,
     moving: Boolean,
     thumbRadius: Dp = 0.dp,
-    bufferedFraction: Float = 0f,
+    bufferedFraction: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
     val strokeDp = with(LocalDensity.current) { stroke.width.toDp() }
     val scale = strokeDp / MaterialWavyStrokeWidth
     val wavelength = WavyProgressIndicatorDefaults.LinearDeterminateWavelength * scale
     val containerHeight = WavyProgressIndicatorDefaults.LinearContainerHeight * scale
-    val phase by rememberWavePhase(moving, cycleMillis = 1_000L)
+    val phase = rememberWavePhase(moving, cycleMillis = 1_000L)
     val fullPath = remember { Path() }
     val progressPath = remember { Path() }
     val pathMeasure = remember { PathMeasure() }
@@ -156,6 +154,7 @@ internal fun WavyProgress(
 
             onDrawBehind {
                 val width = size.width
+                if (width < stroke.width) return@onDrawBehind
                 val centerY = size.height / 2f
                 val wavelengthPx = wavelength.toPx()
                 val capWidth = stroke.width / 2f
@@ -165,45 +164,44 @@ internal fun WavyProgress(
                 val activeVisible = head >= capWidth
                 val gap = if (activeVisible) min(head - capWidth, gapSize.toPx()) else 0f
 
-                scale(scaleX = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, scaleY = 1f) {
-                    if (played > 0f) {
-                        val shift = if (waveAmplitude > 0f) phase * wavelengthPx else 0f
-                        progressPath.rewind()
-                        pathMeasure.getSegment(
-                            distanceAtX(capWidth + shift, pathMeasure.length) { pathMeasure.getPosition(it).x },
-                            distanceAtX(headX + shift, pathMeasure.length) { pathMeasure.getPosition(it).x },
-                            progressPath,
-                            true,
-                        )
-                        translate(left = -shift) { drawPath(progressPath, color, style = stroke) }
-                    }
+                if (played > 0f) {
+                    val shift = if (waveAmplitude > 0f) phase.value * wavelengthPx else 0f
+                    progressPath.rewind()
+                    pathMeasure.getSegment(
+                        distanceAtX(capWidth + shift, pathMeasure.length) { pathMeasure.getPosition(it).x },
+                        distanceAtX(headX + shift, pathMeasure.length) { pathMeasure.getPosition(it).x },
+                        progressPath,
+                        true,
+                    )
+                    translate(left = -shift) { drawPath(progressPath, color, style = stroke) }
+                }
 
-                    val trackStart = max(capWidth, headX + if (activeVisible) gap + capWidth * 2 else gap)
-                    if (width - capWidth > trackStart) {
-                        drawLine(trackColor, Offset(trackStart, centerY), Offset(width - capWidth, centerY), stroke.width, StrokeCap.Round)
-                        val bufferedX = if (bufferedFraction.isFinite()) bufferedFraction.coerceIn(played, 1f) * width else head
-                        if (bufferedX > head) {
-                            clipRect(left = head, right = bufferedX) {
-                                drawLine(
-                                    color.copy(alpha = color.alpha * 0.38f),
-                                    Offset(trackStart, centerY),
-                                    Offset(width - capWidth, centerY),
-                                    stroke.width,
-                                    StrokeCap.Round,
-                                )
-                            }
+                val trackStart = max(capWidth, headX + if (activeVisible) gap + capWidth * 2 else gap)
+                if (width - capWidth > trackStart) {
+                    drawLine(trackColor, Offset(trackStart, centerY), Offset(width - capWidth, centerY), stroke.width, StrokeCap.Round)
+                    val rawBuffered = bufferedFraction()
+                    val bufferedX = if (rawBuffered.isFinite()) rawBuffered.coerceIn(played, 1f) * width else head
+                    if (bufferedX > head) {
+                        clipRect(left = head, right = bufferedX) {
+                            drawLine(
+                                color.copy(alpha = color.alpha * 0.38f),
+                                Offset(trackStart, centerY),
+                                Offset(width - capWidth, centerY),
+                                stroke.width,
+                                StrokeCap.Round,
+                            )
                         }
                     }
-
-                    var stopSize = min(stroke.width, WavyProgressIndicatorDefaults.LinearTrackStopIndicatorSize.toPx())
-                    var stopX = width - stopSize - if (stopSize == stroke.width) 0f else stroke.width / 4f
-                    val progressX = head + capWidth
-                    if (stopX <= progressX) {
-                        stopSize = max(0f, stopSize - (progressX - stopX))
-                        stopX = progressX
-                    }
-                    if (stopSize > 0f) drawCircle(color, stopSize / 2f, Offset(stopX + stopSize / 2f, centerY))
                 }
+
+                var stopSize = min(stroke.width, WavyProgressIndicatorDefaults.LinearTrackStopIndicatorSize.toPx())
+                var stopX = width - stopSize - if (stopSize == stroke.width) 0f else stroke.width / 4f
+                val progressX = head + capWidth
+                if (stopX <= progressX) {
+                    stopSize = max(0f, stopSize - (progressX - stopX))
+                    stopX = progressX
+                }
+                if (stopSize > 0f) drawCircle(color, stopSize / 2f, Offset(stopX + stopSize / 2f, centerY))
             }
         },
     )

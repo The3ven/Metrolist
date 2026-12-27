@@ -31,6 +31,12 @@ Encode on `Dispatchers.Default` in send order, capturing negotiated compression.
 
 Empty legacy pongs confirm transport liveness without calibrating the clock. Host queue imports wait for the track prepared by the platform after filtering and audio counterpart selection; failed preparation keeps the import available for retry. Guests still require the host's exact track. Cancel stops the job belonging to the displayed pending import. Dismissing a newer import leaves an earlier import running.
 
+## Host transfer
+
+The host can tap or long-press a connected guest and choose **Transfer host**. Both clients keep their roles until the server sends `host_changed`. If the guest leaves first, the host stays in the room even on servers without `request_id`.
+
+The new host loads the room track and syncs playback even when paused. A transfer keeps the current position. If loading fails, Retry and reconnect both try the room track again. If the new host chooses another song during the transfer, that choice survives a reconnect as host of the same room. Idle rooms stay idle until the new host starts playback.
+
 ## Queue and recovery
 
 Retain the committed queue and station metadata until room audio preparation succeeds. Prepare remote queues paused. Guests resume after synchronization; host imports explicitly start playback. Failed or canceled loads preserve committed state. Recovery stays paused even if the host sends play. Empty sync snapshots cancel pending loads and pause without discarding the loaded track. A confirmed idle room with an empty queue clears upcoming entries and, when no track is loaded, the saved Android queue.
@@ -57,6 +63,8 @@ Custom servers have an Edit server details action for a local name and maintaine
 
 The master switch defaults on. Disabling it disconnects, cancels requests/retries and clears the saved room session. It blocks creation, joining, restore and invitation entry. Re-enabling does not rejoin. The Integrations setting remains available.
 
+Server connections open when creating or joining a room, or recovering a saved room session. Opening Listen Together or its settings does not connect. Rejected joins, terminal room errors and kicks close the idle connection and stop pings and retries. Changing servers disconnects and waits for a new Create or Join action. Active rooms retain automatic reconnection.
+
 Settings and server management require the switch but not a username. Creating or joining requires a username. Guest preferences do not change the active host's moderation rules. On Android, guest-lock reads must not construct the manager; [playback binding](android-startup.md#service-binding) happens on demand.
 
 ## Invitation links
@@ -70,7 +78,3 @@ Android and iOS validate eight-character room codes in HTTPS invitations and `me
 Packaged Windows launches register `metrolist://` per user and forward URLs to an existing instance. Both `metrolist://listen?code=ABCDEFGH` and `metrolist://listen-together/ABCDEFGH` reach the invitation handler. Development runs do not register. Relaunch after moving a portable directory to update its path. Installer registration and uninstall cleanup need companion MetrolistManager support.
 
 HTTPS handoff requires a website link to the custom scheme. iOS entitlements request `applinks:metrolist.cc`; delivery also requires the domain's Apple App Site Association document and a matching signing-team application identifier/provisioning profile. Independently re-signed IPAs are not automatically covered. Test cold and running-app delivery on native platforms.
-
-## Verification
-
-Run affected [platform checks](checks.md#platform-checks), including both codecs. Test negotiated and legacy capabilities, malformed messages, duplicate occurrences, canceled preparation, reconnect and server changes. Native checks need two clients for joins, approvals, host edits, guest locks and invitation delivery.

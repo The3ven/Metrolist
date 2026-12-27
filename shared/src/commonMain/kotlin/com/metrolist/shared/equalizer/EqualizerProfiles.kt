@@ -6,6 +6,7 @@
 package com.metrolist.shared.equalizer
 
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.utils.WHITESPACE_REGEX
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.concurrent.Volatile
@@ -151,8 +152,11 @@ object EqualizerProfiles {
             return EqualizerConfiguration(profile, profile?.outputGainDb ?: Settings.shared.audioBoostDb.toDouble())
         }
 
+    private val disabledConfiguration = EqualizerConfiguration(null, 0.0)
+
+    // The audio thread reads this for every PCM chunk, so skip profile lookup while the equalizer is off.
     val configuration: EqualizerConfiguration
-        get() = selectedConfiguration.takeIf { Settings.shared.equalizerEnabled } ?: EqualizerConfiguration(null, 0.0)
+        get() = if (Settings.shared.equalizerEnabled) selectedConfiguration else disabledConfiguration
 
     val isEnabled: Boolean
         get() = Settings.shared.equalizerEnabled && (activeProfile != null || selectedConfiguration.preampDb != 0.0)
@@ -416,7 +420,7 @@ fun parseParametricEq(content: String): Pair<Double, List<ParametricEqBand>>? {
     var preamp = 0.0
     val bands = mutableListOf<ParametricEqBand>()
     for (line in content.removePrefix("\uFEFF").lineSequence()) {
-        val tokens = line.trim().split(Regex("\\s+"))
+        val tokens = line.trim().split(WHITESPACE_REGEX)
 
         fun after(key: String) =
             tokens

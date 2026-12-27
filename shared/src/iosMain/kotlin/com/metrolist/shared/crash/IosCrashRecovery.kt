@@ -31,10 +31,16 @@ object IosCrashRecovery : CrashStore {
 
     val hasPendingReport: Boolean get() = fs.exists(pending)
 
+    /** Null when the crashing process could not finish saving its report. */
+    fun pendingReport(): CrashReport? {
+        val id = runCatching { fs.read(pending) { readUtf8() } }.getOrNull() ?: return null
+        return list().firstOrNull { it.id == id }
+    }
+
     fun install() {
         handling = hasPendingReport
         setUnhandledExceptionHook { error ->
-            runCatching { record(error) }
+            val _ = runCatching { record(error) }
             terminateWithUnhandledException(error)
         }
     }
@@ -87,7 +93,7 @@ object IosCrashRecovery : CrashStore {
         locked {
             fs.createDirectories(directory)
             val files = fs.list(directory).filter { it.name.endsWith(".json") }
-            files.forEach { json.decodeFromString<CrashReport>(fs.read(it) { readUtf8() }) }
+            files.forEach { val _ = json.decodeFromString<CrashReport>(fs.read(it) { readUtf8() }) }
             files.size
         }
 

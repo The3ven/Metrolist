@@ -1,5 +1,7 @@
 package com.metrolist.android.playback
 
+import android.os.SystemClock
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.util.Util
@@ -11,13 +13,44 @@ import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import java.nio.ByteBuffer
 
 internal class AudioPlayoutTracker {
+    @Volatile var waitingForStart = false
+
+    @Volatile var fade: PcmCrossfade.Fade? = null
+    val pcmOutput: OutputProgress? get() = output?.takeIf { it.crossfade != null }
+
     internal class OutputProgress(
         val config: AudioOutputProvider.OutputConfig,
         val audioOutput: AudioOutput,
     ) {
-        var writtenBytes = 0L
+        val crossfade =
+            if (config.encoding == C.ENCODING_PCM_16BIT && !config.isOffload && !config.isTunneling) PcmCrossfade(this) else null
 
-        @Volatile var positionUs = -1L
+        @Volatile var writtenBytes = 0L
+
+        @Volatile private var position = Position(-1L, playing = false)
+        val positionUs: Long get() = position.us
+
+        fun updatePosition(
+            positionUs: Long,
+            playing: Boolean = position.playing,
+        ) {
+            position = Position(positionUs, playing)
+        }
+
+        // Media3 can go 250 ms between position reads, so carry the last one forward. Paused or starved output does not advance.
+        fun currentPositionUs(speed: Float): Long {
+            val last = position
+            if (last.us <= 0L || !last.playing) return last.us.coerceAtLeast(0L)
+            val rate = if (config.usePlaybackParameters) speed else 1f
+            val estimateUs = last.us + ((SystemClock.elapsedRealtime() - last.readAtMs) * 1_000L * rate).toLong()
+            return minOf(estimateUs, writtenDurationUs() ?: estimateUs).coerceAtLeast(last.us)
+        }
+
+        // AudioTrack positions already count media time when it applies the playback speed itself.
+        fun mediaUs(
+            outputUs: Long,
+            speed: Float,
+        ): Float = if (config.usePlaybackParameters) outputUs.toFloat() else outputUs * speed
 
         fun writtenDurationUs(): Long? =
             if (Util.isEncodingLinearPcm(config.encoding)) {
@@ -28,6 +61,13 @@ internal class AudioPlayoutTracker {
             } else {
                 null
             }
+    }
+
+    private class Position(
+        val us: Long,
+        val playing: Boolean,
+    ) {
+        val readAtMs = SystemClock.elapsedRealtime()
     }
 
     internal class Checkpoint(
@@ -79,12 +119,24 @@ internal class AudioPlayoutTracker {
                         presentationTimeUs: Long,
                     ): Boolean {
                         val before = buffer.position()
-                        return super.write(buffer, encodedAccessUnitCount, presentationTimeUs).also {
-                            progress.writtenBytes += buffer.position() - before
-                        }
+                        val handled =
+                            progress.crossfade?.write(buffer, waitingForStart, fade, encodedAccessUnitCount, presentationTimeUs)
+                                ?: super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
+                        progress.writtenBytes += buffer.position() - before
+                        return handled
                     }
 
-                    override fun getPositionUs(): Long = super.getPositionUs().also { progress.positionUs = it }
+                    override fun getPositionUs(): Long = super.getPositionUs().also { progress.updatePosition(it) }
+
+                    override fun play() {
+                        super.play()
+                        progress.updatePosition(super.getPositionUs(), playing = true)
+                    }
+
+                    override fun pause() {
+                        super.pause()
+                        progress.updatePosition(super.getPositionUs(), playing = false)
+                    }
 
                     override fun flush() {
                         super.flush()

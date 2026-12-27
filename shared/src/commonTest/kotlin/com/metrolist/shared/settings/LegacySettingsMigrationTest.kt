@@ -1,16 +1,21 @@
 package com.metrolist.shared.settings
 
+import com.metrolist.shared.constants.AutoDownloadPlaylistAdditionsKey
+import com.metrolist.shared.constants.AutoInstallUpdatesKey
 import com.metrolist.shared.constants.DownloadedCollectionSortDirectionKey
 import com.metrolist.shared.constants.DownloadedCollectionSortKey
+import com.metrolist.shared.constants.KeepDownloadedPlaylistsJsonKey
+import com.metrolist.shared.constants.UpdateInstallMethodKey
 import com.metrolist.shared.model.CollectionSort
 import com.metrolist.shared.model.LyricsProvider
 import com.metrolist.shared.model.SortDirection
 import com.russhwolf.settings.MapSettings
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import com.russhwolf.settings.Settings as KmpSettings
+import com.russhwolf.settings.Settings as MultiplatformSettings
 
 class LegacySettingsMigrationTest {
     @Test
@@ -94,6 +99,89 @@ class LegacySettingsMigrationTest {
     }
 
     @Test
+    fun restoringOlderBackupsLeavesPlaylistDownloadsOnTheirOriginalDevice() {
+        val settings = Settings(MapSettings())
+        val source = """["PLsource"]"""
+        val destination = """["PLlocal"]"""
+        val original = settings.exportBackupSettings()
+        settings.keepDownloadedPlaylistsJson = source
+        settings.autoDownloadPlaylistAdditions = true
+        assertEquals(original, settings.exportBackupSettings())
+        settings.autoDownloadPlaylistAdditions = false
+        assertEquals(original, settings.exportBackupSettings())
+
+        val portable =
+            PortableSettings(
+                entries =
+                    listOf(
+                        PortableSetting(KeepDownloadedPlaylistsJsonKey, SettingType.STRING, source),
+                        PortableSetting(AutoDownloadPlaylistAdditionsKey, SettingType.BOOLEAN, "true"),
+                    ),
+            )
+        val legacy =
+            settings.portableSettingsFromLegacy(mapOf(KeepDownloadedPlaylistsJsonKey to source, AutoDownloadPlaylistAdditionsKey to true))
+        for (backup in listOf(portable, legacy)) {
+            val restored = Settings(MapSettings())
+            restored.importBackupSettings(backup)
+            assertEquals("", restored.keepDownloadedPlaylistsJson)
+            restored.keepDownloadedPlaylistsJson = destination
+            restored.importBackupSettings(backup)
+            assertEquals(destination, restored.keepDownloadedPlaylistsJson)
+            assertFalse(restored.autoDownloadPlaylistAdditions)
+        }
+    }
+
+    @Test
+    fun restoreSkipsSettingsThisVersionNoLongerReads() {
+        val backup =
+            PortableSettings(
+                entries =
+                    listOf(
+                        PortableSetting("uiEnhancements", SettingType.BOOLEAN, "true"),
+                        PortableSetting("dynamicTheme", SettingType.STRING, "retyped"),
+                        PortableSetting("keepScreenOn", SettingType.BOOLEAN, "true"),
+                        PortableSetting("hideExplicit", SettingType.BOOLEAN, "true"),
+                    ),
+            )
+        val backing = MapSettings()
+        val settings = Settings(backing)
+        settings.importBackupSettings(backup)
+        assertTrue(settings.hideExplicit)
+        assertEquals(KeepScreenOnMode.PLAYER_AND_LYRICS, settings.keepScreenOnMode)
+        assertFalse(backing.hasKey("uiEnhancements"))
+        assertFalse(backing.hasKey("dynamicTheme"))
+        assertFailsWith<IllegalArgumentException> {
+            settings
+                .importBackupSettings(PortableSettings(entries = listOf(PortableSetting("hideExplicit", SettingType.BOOLEAN, "damaged"))))
+        }
+        assertTrue(settings.hideExplicit)
+    }
+
+    @Test
+    fun changingAudioFocusLeavesPortableBackupsCompatibleWithOlderReaders() {
+        val settings = Settings(MapSettings())
+        val original = settings.exportBackupSettings()
+        settings.playAlongsideOtherApps = true
+        assertEquals(original, settings.exportBackupSettings())
+        settings.playAlongsideOtherApps = false
+        assertEquals(original, settings.exportBackupSettings())
+    }
+
+    @Test
+    fun restoredEndpointReachesOnlyProvidersWithAnEditableOne() {
+        val settings = Settings(MapSettings())
+        val endpoint = "http://192.168.1.10:11434/v1/chat/completions"
+        settings.importBackupSettings(
+            PortableSettings(entries = listOf(PortableSetting("lyricsAiBaseUrl", SettingType.STRING, endpoint))),
+        )
+        for (provider in listOf("OpenAI", "Anthropic", "OpenAI-compatible")) settings.setLyricsAiApiKey(provider, "key")
+
+        assertEquals("key" to "https://api.openai.com/v1/chat/completions", settings.lyricsAiCredentials("OpenAI"))
+        assertEquals("key" to "https://api.anthropic.com/v1/messages", settings.lyricsAiCredentials("Anthropic"))
+        assertEquals("key" to endpoint, settings.lyricsAiCredentials("OpenAI-compatible"))
+    }
+
+    @Test
     fun rollbackKeepsTheExactLocaleAndSessionSnapshot() {
         val backing = MapSettings()
         val settings = Settings(backing)
@@ -107,11 +195,31 @@ class LegacySettingsMigrationTest {
     }
 
     @Test
+    fun restoringBackupsKeepsTheUpdateInstallerOfThisDevice() {
+        val settings = Settings(MapSettings())
+        val original = settings.exportBackupSettings()
+        settings.updateInstallMethod = "SHIZUKU"
+        assertEquals(original, settings.exportBackupSettings())
+
+        settings.importBackupSettings(
+            PortableSettings(
+                entries =
+                    listOf(
+                        PortableSetting(UpdateInstallMethodKey, SettingType.STRING, "ROOT"),
+                        PortableSetting(AutoInstallUpdatesKey, SettingType.BOOLEAN, "true"),
+                    ),
+            ),
+        )
+        assertEquals("SHIZUKU", settings.updateInstallMethod)
+        assertFalse(settings.autoInstallUpdates)
+    }
+
+    @Test
     fun storedLyricsProvidersDropRetiredSourcesAndKeepTheRemainingOrder() {
         val backing =
             MapSettings(
-                "lyricsProviderOrder" to "ZEMER,KUGOU,LyricsPlus,LRCLIB,BETTERLYRICS,LYPRIO,Zemer,UNISON,PAXSENIX,LRCRED",
-                "lyricsEnabledProviders" to "LyricsPlus,LRCLIB,ZEMER,KUGOU",
+                "lyricsProviderOrder" to "KUGOU,LyricsPlus,LRCLIB,BETTERLYRICS,LYPRIO,UNISON,PAXSENIX,LRCRED",
+                "lyricsEnabledProviders" to "LyricsPlus,LRCLIB,KUGOU",
                 "enableLyricsPlus" to true,
             )
         val settings = Settings(backing)
@@ -124,6 +232,10 @@ class LegacySettingsMigrationTest {
                 LyricsProvider.UNISON,
                 LyricsProvider.PAXSENIX,
                 LyricsProvider.LRCRED,
+                LyricsProvider.LIMUSIC,
+                LyricsProvider.YOUTUBESUBTITLE,
+                LyricsProvider.YOUTUBE,
+                LyricsProvider.SIMPMUSIC,
             )
         val order = LyricsProvider.parseUserOrderFromStoredCsv(settings.lyricsProviderOrder)
         assertEquals(expected, order)
@@ -131,10 +243,21 @@ class LegacySettingsMigrationTest {
             setOf(LyricsProvider.LRCLIB, LyricsProvider.KUGOU),
             LyricsProvider.parseEnabledFromStoredCsv(settings.lyricsEnabledProviders),
         )
+        // Stored lists predate the YouTube and SimpMusic switches and must not turn those sources off.
+        assertEquals(
+            listOf(
+                LyricsProvider.KUGOU,
+                LyricsProvider.LRCLIB,
+                LyricsProvider.YOUTUBESUBTITLE,
+                LyricsProvider.YOUTUBE,
+                LyricsProvider.SIMPMUSIC,
+            ),
+            settings.lyricsFetchProviders,
+        )
         assertFalse(backing.hasKey("enableLyricsPlus"))
         settings.lyricsProviderOrder = order.joinToString(",") { it.name }
         assertEquals(expected, LyricsProvider.parseUserOrderFromStoredCsv(Settings(backing).lyricsProviderOrder))
-        assertEquals(emptySet(), LyricsProvider.parseEnabledFromStoredCsv("LYRICSPLUS,Zemer"))
+        assertEquals(emptySet(), LyricsProvider.parseEnabledFromStoredCsv("LYRICSPLUS"))
         for (csv in listOf(
             "BETTERLYRICS,LRCLIB,KUGOU",
             "BETTERLYRICS,UNISON,LRCLIB,KUGOU,PAXSENIX",
@@ -148,7 +271,7 @@ class LegacySettingsMigrationTest {
             setOf(LyricsProvider.BETTERLYRICS, LyricsProvider.UNISON, LyricsProvider.LRCLIB, LyricsProvider.KUGOU, LyricsProvider.PAXSENIX),
             LyricsProvider.parseEnabledFromStoredCsv("BETTERLYRICS,UNISON,LRCLIB,KUGOU,PAXSENIX,LYRICSPLUS"),
         )
-        assertEquals(LyricsProvider.userConfigurable, LyricsProvider.parseUserOrderFromStoredCsv("LyricsPlus,ZEMER"))
+        assertEquals(LyricsProvider.userConfigurable, LyricsProvider.parseUserOrderFromStoredCsv("LyricsPlus"))
     }
 
     @Test
@@ -656,7 +779,7 @@ class LegacySettingsMigrationTest {
         )
         assertTrue(backing.getBoolean("resumeOnBluetoothConnect", false))
         assertEquals("APPLE_MUSIC,YOUTUBE_MUSIC_VIDEO", backing.getString("canvasContentOrder", ""))
-        assertEquals(YouTubeCanvasMode.FULL_VIDEO.ordinal, backing.getInt("youtubeCanvasMode", -1))
+        assertFalse(backing.hasKey("youtubeCanvasMode"))
         assertEquals(MusicVideoQuality.P720.ordinal, backing.getInt("youtubeCanvasQuality", -1))
         assertEquals(AnimatedCoverResolution.HIGH_1080.ordinal, backing.getInt("appleMusicArtistVideoResolution", -1))
         assertEquals("{}", backing.getString("appleMusicArtistCacheJson", ""))
@@ -749,8 +872,8 @@ class LegacySettingsMigrationTest {
 }
 
 private class StrictTypedSettings(
-    private val delegate: KmpSettings,
-) : KmpSettings by delegate {
+    private val delegate: MultiplatformSettings,
+) : MultiplatformSettings by delegate {
     override fun getStringOrNull(key: String): String? = requireType(key) { delegate.getStringOrNull(key) }
 
     override fun getBooleanOrNull(key: String): Boolean? = requireType(key) { delegate.getBooleanOrNull(key) }

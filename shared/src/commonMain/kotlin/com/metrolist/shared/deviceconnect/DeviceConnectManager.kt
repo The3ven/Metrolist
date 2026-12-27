@@ -14,6 +14,7 @@ package com.metrolist.shared.deviceconnect
 import androidx.compose.runtime.snapshotFlow
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.Logger
+import com.metrolist.shared.utils.WHITESPACE_REGEX
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
@@ -33,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.currentCoroutineContext
@@ -77,8 +79,6 @@ class DeviceConnectManager
         private val localInfoProvider: () -> DeviceInfoPayload,
         private val advertisedPlaybackVersion: Int = DEVICE_CONNECT_PLAYBACK_VERSION,
         private val supportsCodePairing: Boolean = true,
-        private val supportsPlaybackClock: Boolean = true,
-        private val supportsPlaybackPitch: Boolean = true,
         private val requestedServerPort: Int = 0,
         private val localAddressProvider: () -> Set<String> = { getLocalIpV4Addresses().toSet() },
         private val pairingTimeSource: TimeSource = TimeSource.Monotonic,
@@ -166,6 +166,7 @@ class DeviceConnectManager
             val serverFailed: Boolean = false,
             val discoveryFailed: Boolean = false,
             val directConnectionFailed: Boolean = false,
+            val forgetFailed: Boolean = false,
             val serverPort: Int = 0,
             val localAddress: String = "",
             val requiresPermission: Boolean = false,
@@ -183,6 +184,9 @@ class DeviceConnectManager
         @Volatile private var context: Any? = null
 
         private var server: LocalDeviceServer? = null
+
+        // An automatic port request is zero even when the listener is bound to a specific port.
+        private var appliedServerPort = 0
         private var discovery: DeviceDiscoveryController? = null
         private var httpClient: HttpClient? = null
 
@@ -303,15 +307,46 @@ class DeviceConnectManager
             enableRuntime(context)
         }
 
-        private suspend fun enableRuntime(context: Any?) =
+        fun updateServerPort(port: Int) {
+            if (port != 0 && port !in FIXED_SERVER_PORTS) return
+            if (settings.deviceConnectServerPort == port) return
+            settings.deviceConnectServerPort = port
+            scope.launch { startOrRestartRuntime(changedPort = port) }
+        }
+
+        private suspend fun enableRuntime(context: Any?) {
+            // Closing the settings screen must not cancel a restart between shutdown and binding.
+            scope.async { startOrRestartRuntime(context) }.await()
+        }
+
+        private suspend fun startOrRestartRuntime(
+            context: Any? = null,
+            changedPort: Int? = null,
+        ) {
             lifecycleMutex.withLock {
+                if (!scope.isActive) return@withLock
                 if (!settings.deviceConnectEnabled) return@withLock
-                if (_state.value.enabled) return@withLock
+                val current = _state.value
+                if (changedPort != null) {
+                    if (settings.deviceConnectServerPort != changedPort || current.requiresPermission) return@withLock
+                    if (!current.enabled && !current.serverFailed) return@withLock
+                }
+                val configuredPort =
+                    if (requestedServerPort > 0) {
+                        requestedServerPort
+                    } else {
+                        settings.deviceConnectServerPort.takeIf { it in FIXED_SERVER_PORTS } ?: 0
+                    }
+                if (current.enabled) {
+                    if (appliedServerPort == configuredPort) return@withLock
+                    withContext(NonCancellable) { disposeLocked() }
+                    if (!settings.deviceConnectEnabled) return@withLock
+                }
+                if (changedPort == null) this.context = context
                 stateMutex.withLock {
                     autoConnectRetry.clear()
                     _state.value = _state.value.copy(requiresPermission = false, serverFailed = false)
                 }
-                this.context = context
                 val identity = refreshAccountIdentity()
                 if (identity.anonymous) {
                     logInfo("Anonymous mode: pairing requires confirmation on both devices.")
@@ -321,33 +356,40 @@ class DeviceConnectManager
                 val local = localInfoProvider()
                 this.localInfo = local
                 localAddresses = localAddressProvider()
-                val actualPort = startServer(requestedServerPort)
-                if (actualPort <= 0) {
-                    stateMutex.withLock { _state.value = _state.value.copy(serverFailed = true) }
-                    logError("Failed to start local server.")
-                    return@withLock
-                }
-                val pairedDevices = pairedDevicesFor(identity)
+                try {
+                    val actualPort = withContext(Dispatchers.Default) { startServer(configuredPort) }
+                    if (actualPort <= 0) {
+                        stateMutex.withLock { _state.value = _state.value.copy(serverFailed = true) }
+                        logError("Failed to start local server.")
+                        return@withLock
+                    }
+                    appliedServerPort = configuredPort
+                    val pairedDevices = pairedDevicesFor(identity)
 
-                stateMutex.withLock {
-                    _state.value =
-                        _state.value.copy(
-                            enabled = true,
-                            anonymous = identity.anonymous,
-                            localDeviceId = local.deviceId,
-                            localDeviceName = local.deviceName,
-                            localDeviceType = DeviceConnectDeviceType.fromWireName(local.deviceType),
-                            serverRunning = true,
-                            serverPort = actualPort,
-                            localAddress = localAddresses.sorted().firstOrNull().orEmpty(),
-                            requiresPermission = false,
-                            pairedDevices = pairedDevices,
-                        )
+                    stateMutex.withLock {
+                        _state.value =
+                            _state.value.copy(
+                                enabled = true,
+                                anonymous = identity.anonymous,
+                                localDeviceId = local.deviceId,
+                                localDeviceName = local.deviceName,
+                                localDeviceType = DeviceConnectDeviceType.fromWireName(local.deviceType),
+                                serverRunning = true,
+                                serverPort = actualPort,
+                                localAddress = localAddresses.sorted().firstOrNull().orEmpty(),
+                                requiresPermission = false,
+                                pairedDevices = pairedDevices,
+                            )
+                    }
+                    startDiscovery(local, actualPort)
+                    startHeartbeat()
+                    logInfo("DeviceConnect enabled on port $actualPort (id=${local.deviceId}).")
+                } catch (cancelled: CancellationException) {
+                    withContext(NonCancellable) { disposeLocked() }
+                    throw cancelled
                 }
-                startDiscovery(local, actualPort)
-                startHeartbeat()
-                logInfo("DeviceConnect enabled on port $actualPort (id=${local.deviceId}).")
             }
+        }
 
         fun disable() {
             settings.deviceConnectEnabled = false
@@ -379,6 +421,7 @@ class DeviceConnectManager
                             serverFailed = false,
                             discoveryFailed = false,
                             directConnectionFailed = false,
+                            forgetFailed = false,
                             serverPort = 0,
                             localAddress = "",
                             requiresPermission = false,
@@ -533,8 +576,10 @@ class DeviceConnectManager
             }
         }
 
+        /** Reports a storage failure through [State.forgetFailed]. */
         suspend fun forget(deviceId: String) =
             withContext(NonCancellable) {
+                stateMutex.withLock { _state.value = _state.value.copy(forgetFailed = false) }
                 if (settings.deviceConnectDefaultDeviceId == deviceId) {
                     remote.cancelPendingDefaultPlayback()
                 }
@@ -564,12 +609,13 @@ class DeviceConnectManager
                     }.exceptionOrNull()
                 closeMatchingSessions()
                 if (finalDeleteFailure != null) {
-                    runCatching { refreshPairedDevices() }
+                    val _ = runCatching { refreshPairedDevices() }
                     logError(
                         "Could not revoke local Device Connect grant for $deviceId: ${finalDeleteFailure.message}",
                         finalDeleteFailure,
                     )
-                    throw finalDeleteFailure
+                    stateMutex.withLock { _state.value = _state.value.copy(forgetFailed = true) }
+                    return@withContext
                 }
                 if (firstDeleteFailure != null) {
                     logWarn("Initial local grant deletion failed but the post-close retry succeeded.")
@@ -616,7 +662,7 @@ class DeviceConnectManager
                         onChannel = { channel -> handleIncomingChannel(channel) },
                     )
                 } catch (e: Exception) {
-                    runCatching { srv.stop() }
+                    val _ = runCatching { srv.stop() }
                     logError("Server error: ${e.message}", e)
                     return -1
                 }
@@ -773,11 +819,17 @@ class DeviceConnectManager
                         logDebug("Discovery result for $advertisedName ignored: discovery is stale or Device Connect is off.")
                         return false
                     }
-                    discoveredEndpoints.discover(device)
                     val existing = peerById[device.deviceId]
+                    val paired = _state.value.pairedDevices.firstOrNull { it.deviceId == device.deviceId }
+                    if (
+                        existing == null && paired == null &&
+                        peerById.values.count { !isTrustedDiscoveryPeer(it) } >= MAX_DISCOVERED_PEERS
+                    ) {
+                        return false
+                    }
+                    discoveredEndpoints.discover(device)
                     val endpoint = discoveredEndpoints.first(device.deviceId) ?: device
                     val retainEndpoint = existing?.state?.isLiveConnectionState() == true
-                    val paired = _state.value.pairedDevices.firstOrNull { it.deviceId == device.deviceId }
                     val name =
                         paired
                             ?.deviceName
@@ -829,13 +881,13 @@ class DeviceConnectManager
         ) {
             stateMutex.withLock {
                 if (!_state.value.enabled || generation != discoveryGeneration) return
+                val current = peerById[device.deviceId] ?: return
                 discoveredEndpoints.lost(device)
-                val current = peerById[device.deviceId]
-                val updated = current?.let { peerAfterLostDeviceConnectEndpoint(it, device) }
+                val updated = peerAfterLostDeviceConnectEndpoint(current, device)
                 when {
                     updated == null -> {
                         val alternative = discoveredEndpoints.first(device.deviceId)
-                        if (alternative != null && current != null) {
+                        if (alternative != null) {
                             peerById[device.deviceId] =
                                 current.copy(
                                     host = alternative.host,
@@ -1798,31 +1850,13 @@ class DeviceConnectManager
 
             private suspend fun sendPairProof(pair: DevicePair) {
                 if (ourPairProofSent) return
-                val info = localInfo ?: return
-                val peer = peerHello ?: return
-                val transcript = transcriptHash ?: return
+                val (senderId, proof) = createPairProof(pair.secret, PROOF_RECONNECT) ?: return
                 ourPairProofSent = true
-                sendEncrypted(
-                    DcMessageTypes.PAIR_PROOF,
-                    PairProofPayload(
-                        deviceId = info.deviceId,
-                        proof =
-                            deviceConnectProof(
-                                secret = pair.secret,
-                                phase = PROOF_RECONNECT,
-                                senderRole = localRole,
-                                senderDeviceId = info.deviceId,
-                                receiverDeviceId = peer.deviceId,
-                                transcriptHash = transcript,
-                            ),
-                    ),
-                )
+                sendEncrypted(DcMessageTypes.PAIR_PROOF, PairProofPayload(senderId, proof))
             }
 
             private suspend fun onPairProof(payload: PairProofPayload) {
-                val info = localInfo ?: return
                 val peer = peerHello ?: return
-                val transcript = transcriptHash ?: return
                 if (payload.deviceId != peer.deviceId ||
                     pairRequestSent ||
                     pairRequestReceived ||
@@ -1840,17 +1874,7 @@ class DeviceConnectManager
                                 ?.takeIf { it.secret.contentEquals(cached.secret) }
                         }
                     }
-                if (pair == null ||
-                    !deviceConnectProofMatches(
-                        secret = pair.secret,
-                        proof = payload.proof,
-                        phase = PROOF_RECONNECT,
-                        senderRole = peerRole,
-                        senderDeviceId = peer.deviceId,
-                        receiverDeviceId = info.deviceId,
-                        transcriptHash = transcript,
-                    )
-                ) {
+                if (pair == null || verifyPairProof(pair.secret, payload.deviceId, payload.proof, PROOF_RECONNECT) != true) {
                     rejectAndClose(REJECT_NOT_PAIRED)
                     return
                 }
@@ -1882,23 +1906,11 @@ class DeviceConnectManager
 
             private suspend fun onPairRequest(payload: PairRequestPayload) {
                 if (!ensurePairingDeadline()) return
-                val info = localInfo ?: return
-                val peer = peerHello ?: return
-                val secret = pairSecret ?: return
-                val transcript = transcriptHash ?: return
+                val proofValid = verifyPairProof(pairSecret, payload.deviceId, payload.proof, PROOF_PAIR_REQUEST) ?: return
                 if (!isIncoming ||
                     pairRequestReceived ||
                     deviceConnectPairingPath(localHasPair, peerHasPair) != DeviceConnectPairingPath.NEW_PAIR ||
-                    payload.deviceId != peer.deviceId ||
-                    !deviceConnectProofMatches(
-                        secret = secret,
-                        proof = payload.proof,
-                        phase = PROOF_PAIR_REQUEST,
-                        senderRole = peerRole,
-                        senderDeviceId = peer.deviceId,
-                        receiverDeviceId = info.deviceId,
-                        transcriptHash = transcript,
-                    )
+                    !proofValid
                 ) {
                     protocolViolation("invalid pair request")
                     return
@@ -1908,32 +1920,8 @@ class DeviceConnectManager
                 publishPairingRequest(requiresApproval = true)
             }
 
-            private suspend fun sendPairRequest(): Boolean {
-                val info = localInfo ?: return failPairingSend("request")
-                val peer = peerHello ?: return failPairingSend("request")
-                val secret = pairSecret ?: return failPairingSend("request")
-                val transcript = transcriptHash ?: return failPairingSend("request")
-                return try {
-                    sendEncrypted(
-                        DcMessageTypes.PAIR_REQUEST,
-                        PairRequestPayload(
-                            deviceId = info.deviceId,
-                            proof =
-                                deviceConnectProof(
-                                    secret = secret,
-                                    phase = PROOF_PAIR_REQUEST,
-                                    senderRole = localRole,
-                                    senderDeviceId = info.deviceId,
-                                    receiverDeviceId = peer.deviceId,
-                                    transcriptHash = transcript,
-                                ),
-                        ),
-                    )
-                    true
-                } catch (error: Exception) {
-                    failPairingSend("request", error)
-                }
-            }
+            private suspend fun sendPairRequest(): Boolean =
+                sendPairing("request", DcMessageTypes.PAIR_REQUEST, PROOF_PAIR_REQUEST, ::PairRequestPayload)
 
             suspend fun approvePairing() {
                 pairingMutex.withLock {
@@ -1956,49 +1944,13 @@ class DeviceConnectManager
 
             private suspend fun sendPairApproval(): Boolean {
                 if (!localPairApproved || !(pairRequestSent || pairRequestReceived)) return false
-                val info = localInfo ?: return failPairingSend("approval")
-                val peer = peerHello ?: return failPairingSend("approval")
-                val secret = pairSecret ?: return failPairingSend("approval")
-                val transcript = transcriptHash ?: return failPairingSend("approval")
-                return try {
-                    sendEncrypted(
-                        DcMessageTypes.PAIR_APPROVE,
-                        PairApprovalPayload(
-                            deviceId = info.deviceId,
-                            proof =
-                                deviceConnectProof(
-                                    secret = secret,
-                                    phase = PROOF_PAIR_APPROVE,
-                                    senderRole = localRole,
-                                    senderDeviceId = info.deviceId,
-                                    receiverDeviceId = peer.deviceId,
-                                    transcriptHash = transcript,
-                                ),
-                        ),
-                    )
-                    true
-                } catch (error: Exception) {
-                    failPairingSend("approval", error)
-                }
+                return sendPairing("approval", DcMessageTypes.PAIR_APPROVE, PROOF_PAIR_APPROVE, ::PairApprovalPayload)
             }
 
             private suspend fun onPairApproval(payload: PairApprovalPayload) {
                 if (!ensurePairingDeadline()) return
-                val info = localInfo ?: return
-                val peer = peerHello ?: return
-                val secret = pairSecret ?: return
-                val transcript = transcriptHash ?: return
-                if (!hasPendingPairing() || peerPairApproved || payload.deviceId != peer.deviceId ||
-                    !deviceConnectProofMatches(
-                        secret = secret,
-                        proof = payload.proof,
-                        phase = PROOF_PAIR_APPROVE,
-                        senderRole = peerRole,
-                        senderDeviceId = peer.deviceId,
-                        receiverDeviceId = info.deviceId,
-                        transcriptHash = transcript,
-                    )
-                ) {
+                val proofValid = verifyPairProof(pairSecret, payload.deviceId, payload.proof, PROOF_PAIR_APPROVE) ?: return
+                if (!hasPendingPairing() || peerPairApproved || !proofValid) {
                     protocolViolation("invalid pair approval")
                     return
                 }
@@ -2038,32 +1990,62 @@ class DeviceConnectManager
                 completeNewPairingIfReady()
             }
 
-            private suspend fun sendPairCommit(): Boolean {
-                val info = localInfo ?: return failPairingSend("commit")
-                val peer = peerHello ?: return failPairingSend("commit")
-                val secret = pairSecret ?: return failPairingSend("commit")
-                val transcript = transcriptHash ?: return failPairingSend("commit")
-                return try {
-                    sendEncrypted(
-                        DcMessageTypes.PAIR_COMMIT,
-                        PairCommitPayload(
-                            deviceId = info.deviceId,
-                            proof =
-                                deviceConnectProof(
-                                    secret = secret,
-                                    phase = PROOF_PAIR_COMMIT,
-                                    senderRole = localRole,
-                                    senderDeviceId = info.deviceId,
-                                    receiverDeviceId = peer.deviceId,
-                                    transcriptHash = transcript,
-                                ),
-                        ),
+            private suspend fun sendPairCommit(): Boolean =
+                sendPairing("commit", DcMessageTypes.PAIR_COMMIT, PROOF_PAIR_COMMIT, ::PairCommitPayload)
+
+            private fun createPairProof(
+                secret: ByteArray?,
+                phase: String,
+            ): Pair<String, String>? {
+                val senderId = localInfo?.deviceId ?: return null
+                val proof =
+                    deviceConnectProof(
+                        secret = secret ?: return null,
+                        phase = phase,
+                        senderRole = localRole,
+                        senderDeviceId = senderId,
+                        receiverDeviceId = peerHello?.deviceId ?: return null,
+                        transcriptHash = transcriptHash ?: return null,
                     )
+                return senderId to proof
+            }
+
+            /** Returns null before the handshake has derived the keys, and false for a wrong sender or proof. */
+            private fun verifyPairProof(
+                secret: ByteArray?,
+                senderId: String,
+                proof: String,
+                phase: String,
+            ): Boolean? {
+                val info = localInfo ?: return null
+                val peer = peerHello ?: return null
+                val transcript = transcriptHash ?: return null
+                val key = secret ?: return null
+                return senderId == peer.deviceId &&
+                    deviceConnectProofMatches(
+                        secret = key,
+                        proof = proof,
+                        phase = phase,
+                        senderRole = peerRole,
+                        senderDeviceId = peer.deviceId,
+                        receiverDeviceId = info.deviceId,
+                        transcriptHash = transcript,
+                    )
+            }
+
+            private suspend inline fun <reified T> sendPairing(
+                stage: String,
+                type: String,
+                phase: String,
+                payload: (String, String) -> T,
+            ): Boolean =
+                try {
+                    val (senderId, proof) = createPairProof(pairSecret, phase) ?: return failPairingSend(stage)
+                    sendEncrypted(type, payload(senderId, proof))
                     true
                 } catch (error: Exception) {
-                    failPairingSend("commit", error)
+                    failPairingSend(stage, error)
                 }
-            }
 
             private fun failPairingSend(
                 stage: String,
@@ -2077,21 +2059,8 @@ class DeviceConnectManager
 
             private suspend fun onPairCommit(payload: PairCommitPayload) {
                 if (!ensurePairingDeadline()) return
-                val info = localInfo ?: return
-                val peer = peerHello ?: return
-                val secret = pairSecret ?: return
-                val transcript = transcriptHash ?: return
-                if (!hasPendingPairing() || !peerPairApproved || peerPairCommitted || payload.deviceId != peer.deviceId ||
-                    !deviceConnectProofMatches(
-                        secret = secret,
-                        proof = payload.proof,
-                        phase = PROOF_PAIR_COMMIT,
-                        senderRole = peerRole,
-                        senderDeviceId = peer.deviceId,
-                        receiverDeviceId = info.deviceId,
-                        transcriptHash = transcript,
-                    )
-                ) {
+                val proofValid = verifyPairProof(pairSecret, payload.deviceId, payload.proof, PROOF_PAIR_COMMIT) ?: return
+                if (!hasPendingPairing() || !peerPairApproved || peerPairCommitted || !proofValid) {
                     protocolViolation("invalid pair commit")
                     return
                 }
@@ -2245,16 +2214,12 @@ class DeviceConnectManager
                     return
                 }
                 stateMutex.withLock {
-                    playbackVersion = payload.playbackVersion
+                    playbackVersion = negotiatedPlaybackVersion(payload)
                     supportsLyrics = payload.supportsLyrics
                     refreshLyricsWanted()
                     if (supportsPlayback()) {
                         playbackPeers.add(device.id)
-                        remote.onPeerConnected(
-                            device.id,
-                            supportsPlaybackClock = supportsPlaybackClock && payload.supportsPlaybackClock,
-                            supportsPlaybackPitch = supportsPlaybackPitch && payload.supportsPlaybackPitch,
-                        )
+                        remote.onPeerConnected(device.id)
                     } else if (connections.values.none { it.device.id == device.id && it.supportsPlayback() }) {
                         playbackPeers.remove(device.id)
                         remote.onPeerDisconnected(device.id, intentional = true)
@@ -2458,8 +2423,8 @@ class DeviceConnectManager
                     DcMessageTypes.DEVICE_INFO,
                     info.copy(
                         playbackVersion = advertisedPlaybackVersion,
-                        supportsPlaybackClock = supportsPlaybackClock,
-                        supportsPlaybackPitch = supportsPlaybackPitch,
+                        supportsPlaybackClock = true,
+                        supportsPlaybackPitch = true,
                     ),
                 )
             }
@@ -2515,7 +2480,7 @@ class DeviceConnectManager
             }
 
             private suspend fun rejectAndClose(reason: String) {
-                runCatching { sendEncrypted(DcMessageTypes.AUTH_RESULT, AuthResultPayload(false, reason)) }
+                val _ = runCatching { sendEncrypted(DcMessageTypes.AUTH_RESULT, AuthResultPayload(false, reason)) }
                 clearPairingRequest()
                 close()
             }
@@ -2546,7 +2511,7 @@ class DeviceConnectManager
                         channel.close()
                     } catch (_: Exception) {
                         collectJob?.cancel()
-                        runCatching { channel.close() }
+                        val _ = runCatching { channel.close() }
                     }
                 }
             }
@@ -2835,8 +2800,20 @@ class DeviceConnectManager
         }
 
         private fun rebuildPeers() {
+            var untrusted = 0
+            val peers = peerById.iterator()
+            while (peers.hasNext()) {
+                val peer = peers.next().value
+                if (!isTrustedDiscoveryPeer(peer) && ++untrusted > MAX_DISCOVERED_PEERS) peers.remove()
+            }
+            discoveredEndpoints.retain(peerById.keys)
             _state.value = _state.value.copy(peers = peerById.values.toList())
         }
+
+        private fun isTrustedDiscoveryPeer(peer: PeerDevice): Boolean =
+            peer.state.isLiveConnectionState() ||
+                _state.value.pairedDevices.any { it.deviceId == peer.id } ||
+                connections.values.any { it.device.id == peer.id && !it.closing }
 
         private fun autoConnectNowMs(): Long = autoConnectTimeSource.elapsedNow().inWholeMilliseconds
 
@@ -2929,14 +2906,18 @@ class DeviceConnectManager
         }
 
         suspend fun release() {
-            logInfo("Device Connect release started.")
-            lifecycleMutex.withLock { disposeLocked() }
-            logInfo("Device Connect release completed.")
-            remote.close()
-            scope.cancel()
+            lifecycleMutex.withLock {
+                if (!scope.isActive) return@withLock
+                logInfo("Device Connect release started.")
+                disposeLocked()
+                logInfo("Device Connect release completed.")
+                remote.close()
+                scope.cancel()
+            }
         }
 
         companion object {
+            internal val FIXED_SERVER_PORTS = 1024..65535
             const val SERVICE_TYPE = "_metrolist-connect._tcp."
             private const val PING_INTERVAL = 5_000L
             private const val AUTO_CONNECT_YIELD = 2_000L
@@ -2953,6 +2934,7 @@ class DeviceConnectManager
             private const val REJECT_PAIRING_REJECTED = "pairing-rejected"
             private const val REJECT_STORAGE_FAILED = "pairing-storage-failed"
             private const val MAX_CONNECTIONS = 8
+            private const val MAX_DISCOVERED_PEERS = 128
             private const val MAX_LOG_ENTRIES = 200
             private const val MAX_LOG_MESSAGE_CHARS = 4_096
             private const val FILE_CHUNK_BYTES = 24 * 1024
@@ -2975,7 +2957,7 @@ internal fun sanitizeDeviceName(value: String): String =
     value
         .filterNot(Char::isISOControl)
         .trim()
-        .replace(Regex("\\s+"), " ")
+        .replace(WHITESPACE_REGEX, " ")
         .take(64)
 
 internal fun deviceConnectAad(

@@ -50,7 +50,8 @@ import kotlin.time.Duration.Companion.hours
 
 object AppState {
     val directCanvasProvider by lazy { DirectCanvasProvider(GlobalYouTube.client) }
-    val animatedArtworkService by lazy { AnimatedArtworkService(GlobalYouTube.client) }
+    private val animatedArtworkServiceDelegate = lazy { AnimatedArtworkService(GlobalYouTube.client) }
+    val animatedArtworkService by animatedArtworkServiceDelegate
     internal val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     val snackbarHostState = SnackbarHostState()
 
@@ -157,11 +158,12 @@ object AppState {
         val composeClipboard = activeClipboard
         if (WaylandScale.isNativeWaylandActive() && composeClipboard != null) {
             scope.launch {
-                runCatching {
-                    composeClipboard.setClipEntry(ClipEntry(StringSelection(text)))
-                    onCopied()
-                    snackbarHostState.showSnackbar(getString(Res.string.copied))
-                }
+                val _ =
+                    runCatching {
+                        composeClipboard.setClipEntry(ClipEntry(StringSelection(text)))
+                        onCopied()
+                        snackbarHostState.showSnackbar(getString(Res.string.copied))
+                    }
             }
             return
         }
@@ -208,7 +210,7 @@ object AppState {
                         return@launch
                     }
                     DesktopUpdateManager
-                        .downloadAndLaunch(release.version) {
+                        .downloadAndLaunch(release.tagName, release.installer?.digest) {
                             withContext(Dispatchers.Main) { UiState.updateManagerStarted = true }
                         }.fold(
                             onSuccess = {},
@@ -243,9 +245,12 @@ object AppState {
     suspend fun release() {
         cancelUpdateDownload()
         SearchState.close()
+        if (animatedArtworkServiceDelegate.isInitialized()) {
+            val _ = runCatching { animatedArtworkService.dispose() }
+        }
         scope.coroutineContext[Job]?.cancelAndJoin()
         DiscordRpcManager
             .destroy()
-        runCatching { GlobalYouTube.close() }
+        val _ = runCatching { GlobalYouTube.close() }
     }
 }

@@ -227,6 +227,13 @@ internal class DevicePairStore(
                     it.anonymous == identity.anonymous
             } + saved,
         )
+        try {
+            settings.checkSecretsSaved()
+        } catch (error: IllegalStateException) {
+            // The peer is told that pairing failed, so the grant must not be saved later.
+            write(pairs)
+            throw error
+        }
     }
 
     fun forget(
@@ -241,6 +248,7 @@ internal class DevicePairStore(
                     it.anonymous == identity.anonymous
             },
         )
+        settings.checkSecretsSaved()
     }
 
     fun forgetIfSecret(
@@ -260,7 +268,10 @@ internal class DevicePairStore(
                 removed = removed || matches
                 matches
             }
-        if (removed) write(kept)
+        if (removed) {
+            write(kept)
+            settings.checkSecretsSaved()
+        }
         return removed
     }
 
@@ -334,10 +345,12 @@ internal class DevicePairStore(
 
     private fun readForAuthorization(): List<StoredDevicePair> = readStoredPairs()?.pairs.orEmpty()
 
-    private fun readForWrite(): List<StoredDevicePair> =
-        checkNotNull(readStoredPairs()?.takeIf { stored -> stored.pairs.all { it.toDevicePair() != null } }) {
+    private fun readForWrite(): List<StoredDevicePair> {
+        check(!settings.credentialsPending) { "pair grant store is pending credential recovery" }
+        return checkNotNull(readStoredPairs()?.takeIf { stored -> stored.pairs.all { it.toDevicePair() != null } }) {
             "pair grant store is invalid"
         }.pairs
+    }
 
     private fun readStoredPairs(): StoredDevicePairs? {
         val raw = settings.deviceConnectPairedDevices

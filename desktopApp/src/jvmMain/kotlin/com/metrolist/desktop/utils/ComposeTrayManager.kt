@@ -7,7 +7,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.WindowState
 import com.metrolist.desktop.state.app.DesktopNavigation
 import com.metrolist.desktop.state.app.UiState
@@ -17,6 +16,7 @@ import com.metrolist.desktop.window.DesktopApplicationScope
 import com.metrolist.desktop.window.IconResources
 import com.metrolist.desktop.window.runOnDesktopUiThread
 import com.metrolist.shared.generated.resources.Res
+import com.metrolist.shared.generated.resources.logo
 import com.metrolist.shared.generated.resources.tray_by
 import com.metrolist.shared.generated.resources.tray_hide_miniplayer
 import com.metrolist.shared.generated.resources.tray_hide_window
@@ -33,7 +33,7 @@ import com.metrolist.shared.generated.resources.tray_tooltip_playing
 import com.metrolist.shared.generated.resources.tray_unknown
 import com.metrolist.shared.generated.resources.tray_unknown_title
 import com.metrolist.shared.settings.Settings
-import com.metrolist.shared.settings.displayName
+import com.metrolist.shared.settings.displayNames
 import com.metrolist.shared.ui.navigation.Screen
 import com.metrolist.shared.utils.OsUtil
 import dev.nucleusframework.window.tao.TaoWindow
@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import java.awt.Desktop
 import java.awt.Frame
@@ -49,7 +50,9 @@ import java.awt.Window
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.window.Tray as StockTray
-import dev.nucleusframework.composenativetray.tray.api.Tray as NativeTray
+import dev.nucleusframework.tray.Tray as NativeTray
+
+internal const val MINIMIZED_ARGUMENT = "--minimized"
 
 object ComposeTrayManager {
     init {
@@ -64,6 +67,14 @@ object ComposeTrayManager {
     private var onQuit: (() -> Unit)? = null
     private var isWindowVisible = mutableStateOf(true)
     internal val windowVisible: Boolean get() = isWindowVisible.value
+    private val hiddenAtStart = mutableStateOf(false)
+    private val miniplayerDeferred = mutableStateOf(false)
+
+    /** True until the main window of a [MINIMIZED_ARGUMENT] launch is first shown. */
+    internal val isHiddenAtStart: Boolean get() = hiddenAtStart.value
+
+    /** The saved miniplayer stays closed after a hidden start until the window or the miniplayer is requested. */
+    internal val miniplayerVisible: Boolean get() = PlayerState.showMiniplayer && !miniplayerDeferred.value
     private val trayEnabled = mutableStateOf(true)
     private var trayDisposed = CompletableDeferred(Unit)
 
@@ -74,18 +85,35 @@ object ComposeTrayManager {
     private var themeFgColor: Color? = null
     private var themeBorderColor: Color? = null
 
-    fun initialize(
+    fun startHidden() {
+        hiddenAtStart.value = true
+        miniplayerDeferred.value = true
+        isWindowVisible.value = false
+    }
+
+    fun initialize(onQuit: () -> Unit) {
+        this.onQuit = onQuit
+        trayDisposed = CompletableDeferred()
+        trayEnabled.value = true
+    }
+
+    fun attachWindow(
         mainWindowState: WindowState,
         mainWindow: Window?,
         mainTaoWindow: TaoWindow? = null,
-        onQuit: () -> Unit,
     ) {
         windowState = mainWindowState
         this.mainWindow = mainWindow
         this.mainTaoWindow = mainTaoWindow
-        this.onQuit = onQuit
-        trayDisposed = CompletableDeferred()
-        trayEnabled.value = true
+    }
+
+    fun toggleMiniplayer() {
+        if (miniplayerDeferred.value) {
+            miniplayerDeferred.value = false
+            PlayerState.showMiniplayer = true
+        } else {
+            PlayerState.showMiniplayer = !PlayerState.showMiniplayer
+        }
     }
 
     fun setThemeColors(
@@ -114,6 +142,14 @@ object ComposeTrayManager {
 
     fun showWindow() {
         runOnDesktopUiThread {
+            miniplayerDeferred.value = false
+            if (hiddenAtStart.value) {
+                // The main window's visible parameter follows this state, so composition shows it.
+                hiddenAtStart.value = false
+                isWindowVisible.value = true
+                if (OsUtil.isMac) requestMacForeground()
+                return@runOnDesktopUiThread
+            }
             val tao = mainTaoWindow
             if (tao != null) {
                 windowState?.isMinimized = false
@@ -133,16 +169,19 @@ object ComposeTrayManager {
                 window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
             }
             window.isVisible = true
-            if (OsUtil.isMac) {
-                runCatching {
-                    if (Desktop.isDesktopSupported()) {
-                        Desktop.getDesktop().requestForeground(true)
-                    }
-                }
-            }
+            if (OsUtil.isMac) requestMacForeground()
             window.toFront()
             window.requestFocus()
         }
+    }
+
+    private fun requestMacForeground() {
+        val _ =
+            runCatching {
+                if (Desktop.isDesktopSupported()) {
+                    Desktop.getDesktop().requestForeground(true)
+                }
+            }
     }
 
     fun hideWindow() {
@@ -151,11 +190,13 @@ object ComposeTrayManager {
             if (tao != null) {
                 isWindowVisible.value = false
                 tao.hide()
+                SkiaCacheCleaner.purgeForHiddenWindow()
                 return@runOnDesktopUiThread
             }
             val window = mainWindow?.takeIf { it.isDisplayable } ?: return@runOnDesktopUiThread
             isWindowVisible.value = false
             window.isVisible = false
+            SkiaCacheCleaner.purgeForHiddenWindow()
         }
     }
 
@@ -171,8 +212,7 @@ object ComposeTrayManager {
         val currentTrack = PlayerState.currentTrack
         val isListenTogetherGuest = ListenTogetherState.isListenTogetherGuest()
 
-        @Suppress("DEPRECATION")
-        val icon = painterResource("logo.png")
+        val icon = painterResource(Res.drawable.logo)
 
         val strUnknownTitle = stringResource(Res.string.tray_unknown_title)
         val strUnknown = stringResource(Res.string.tray_unknown)
@@ -190,7 +230,7 @@ object ComposeTrayManager {
 
         val tooltip =
             currentTrack?.let { track ->
-                val artistStr = track.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: strUnknown
+                val artistStr = track.artists.displayNames().takeIf { it.isNotBlank() } ?: strUnknown
                 val title = track.title.takeIf { it.isNotBlank() } ?: strUnknownTitle
                 if (isPlaying) {
                     stringResource(Res.string.tray_tooltip_playing, title, artistStr)
@@ -201,14 +241,14 @@ object ComposeTrayManager {
 
         val currentArtistLabel =
             currentTrack?.let { track ->
-                val artistStr = track.artists.joinToString { it.displayName }.takeIf { it.isNotBlank() } ?: strUnknown
+                val artistStr = track.artists.displayNames().takeIf { it.isNotBlank() } ?: strUnknown
                 String.format(strTrayByTemplate, artistStr)
             }
         val currentArtistId = currentTrack?.artists?.firstOrNull { !it.id.isNullOrBlank() }?.id
         val currentTitleLabel = currentTrack?.title?.takeIf { it.isNotBlank() } ?: strUnknownTitle
         val playPauseLabel = if (isPlaying) strPause else strPlay
         val windowToggleLabel = if (isWindowVisible.value) strHideWindow else strShowWindow
-        val miniplayerToggleLabel = if (PlayerState.showMiniplayer) strHideMiniplayer else strShowMiniplayer
+        val miniplayerToggleLabel = if (miniplayerVisible) strHideMiniplayer else strShowMiniplayer
         val onTrayAction: () -> Unit = {
             if (Settings.shared.desktopTrayToggleOnClick) {
                 if (isWindowVisible.value) {
@@ -269,7 +309,7 @@ object ComposeTrayManager {
                         }
 
                         Item(text = windowToggleLabel, onClick = { toggleWindow() })
-                        Item(text = miniplayerToggleLabel, onClick = { PlayerState.showMiniplayer = !PlayerState.showMiniplayer })
+                        Item(text = miniplayerToggleLabel, onClick = { toggleMiniplayer() })
                         Separator()
                         Item(
                             text = strSettings,
@@ -286,7 +326,6 @@ object ComposeTrayManager {
                 )
             }
         } else {
-            // The Painter overload queries the native theme detector even for this static icon.
             val iconPath =
                 remember {
                     if (OsUtil.isWindows) {
@@ -295,6 +334,8 @@ object ComposeTrayManager {
                         IconResources.toTempFile("logo.png", ".png")
                     }
                 }
+            // The composable Nucleus overloads query the native theme detector without a fallback.
+            @Suppress("DEPRECATION")
             NativeTray(
                 iconPath = File(iconPath).toURI().toString(),
                 tooltip = tooltip,
@@ -333,7 +374,7 @@ object ComposeTrayManager {
                     }
 
                     Item(label = windowToggleLabel) { toggleWindow() }
-                    Item(label = miniplayerToggleLabel) { PlayerState.showMiniplayer = !PlayerState.showMiniplayer }
+                    Item(label = miniplayerToggleLabel) { toggleMiniplayer() }
                     Divider()
                     Item(label = strSettings) {
                         UiState.showSettings = true

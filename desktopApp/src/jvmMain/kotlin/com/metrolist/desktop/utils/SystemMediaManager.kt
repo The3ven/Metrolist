@@ -11,6 +11,7 @@ import com.metrolist.innertubex.utils.YouTubeUrlParser
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.app_name
 import com.metrolist.shared.settings.displayName
+import com.metrolist.shared.settings.displayNames
 import com.metrolist.shared.utils.parseYouTubeUrl
 import dev.nucleusframework.media.control.MediaControlEvent
 import dev.nucleusframework.media.control.MediaControlService
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -29,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.getString
+import java.util.concurrent.Executors
 
 object SystemMediaManager {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -46,13 +49,23 @@ object SystemMediaManager {
                 val available =
                     withContext(Dispatchers.IO) {
                         mutex.withLock {
-                            if (!MediaControlService.isAvailable()) return@withLock false
-                            MediaControlService.configure(
-                                dbusName = "org.mpris.MediaPlayer2.metrolist",
-                                displayName = getString(Res.string.app_name),
-                            )
-                            MediaControlService.attach { event ->
-                                scope.launch(Dispatchers.Main) { handle(event) }
+                            if (!MediaControlService.isAvailable()) {
+                                AppLogger.warning("SystemMediaManager", "The media control library is unavailable")
+                                return@withLock false
+                            }
+                            // Windows delivers media commands to the COM apartment that registered the callback. A pooled thread
+                            // left in a single-threaded apartment pumps no messages, so commands sent to it are lost.
+                            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { newThread ->
+                                withContext(newThread) {
+                                    MediaControlService.configure(
+                                        dbusName = "org.mpris.MediaPlayer2.metrolist",
+                                        displayName = getString(Res.string.app_name),
+                                    )
+                                    MediaControlService.attach { event ->
+                                        scope.launch(Dispatchers.Main) { handle(event) }
+                                    }
+                                    logWindowsMediaControlFailure()
+                                }
                             }
                             true
                         }
@@ -99,7 +112,7 @@ object SystemMediaManager {
                             track?.let {
                                 MediaMetadata(
                                     title = it.title,
-                                    artist = it.artists.joinToString(", ") { artist -> artist.displayName },
+                                    artist = it.artists.displayNames(),
                                     album = it.album?.name.orEmpty(),
                                     coverUrl = artworkUrl ?: it.thumbnail.orEmpty(),
                                     duration = duration.takeIf { ms -> ms > 0L } ?: it.duration?.times(1000L),

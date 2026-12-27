@@ -277,12 +277,13 @@ internal class DesktopVideoLifecycle(
                         val wantsVideo = UiState.showVideoViewer || UiState.showVideoFullscreen
                         videoPlaybackResource = resource
                         val ready =
-                            if (wantsVideo) {
+                            if (wantsVideo && shouldSwitchToCounterpartAudio(song.id, resource)) {
                                 switchToVideoAudio(song, resource).also { switched ->
                                     if (switched) instanceId = player.currentPlaybackInstanceId
                                 }
+                            } else if (!shouldSwitchToCounterpartAudio(song.id, resource)) {
+                                player.attachVideoResource(resource)
                             } else {
-                                if (!shouldSwitchToCounterpartAudio(song.id, resource)) player.attachPlaybackResource(resource)
                                 true
                             }
                         if (ready && current()) {
@@ -667,16 +668,17 @@ internal class DesktopVideoLifecycle(
                 404, 410, 416 -> PlaybackFailureCategory.URL_EXPIRED
                 else -> PlaybackFailureCategory.UNKNOWN
             }
-        runCatching {
-            resolver.reportPlaybackFailure(
-                videoId = resource.videoId,
-                clientName = resource.videoClientName ?: resource.clientName,
-                responseCode = statusCode,
-                profileId = resource.videoProfileId ?: resource.profileId,
-                hints = track.toContentHints(wantVideo = true),
-                category = category,
-            )
-        }
+        val _ =
+            runCatching {
+                resolver.reportPlaybackFailure(
+                    videoId = resource.videoId,
+                    clientName = resource.videoClientName ?: resource.clientName,
+                    responseCode = statusCode,
+                    profileId = resource.videoProfileId ?: resource.profileId,
+                    hints = track.toContentHints(wantVideo = true),
+                    category = category,
+                )
+            }
     }
 
     private fun startVideoStallWatchdog() {

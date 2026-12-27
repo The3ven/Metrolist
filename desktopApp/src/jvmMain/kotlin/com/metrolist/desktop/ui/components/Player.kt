@@ -18,10 +18,12 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -63,7 +65,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -87,6 +88,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -131,20 +133,21 @@ import com.metrolist.shared.ui.components.VintagePlayerControls
 import com.metrolist.shared.ui.components.VintagePlayerControlsText
 import com.metrolist.shared.ui.components.isLikedAsState
 import com.metrolist.shared.ui.components.rememberTrackMarquee
+import com.metrolist.shared.ui.components.sliders.MetroProgressTransitionState
 import com.metrolist.shared.ui.components.sliders.PlaybackProgressSlider
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.menu.CursorContextMenuState
 import com.metrolist.shared.ui.menu.SongDetailsContent
 import com.metrolist.shared.ui.menu.cursorContextMenu
 import com.metrolist.shared.ui.menu.rememberCursorContextMenuState
-import com.metrolist.shared.ui.navigation.AdaptiveWidthBreakpoint
 import com.metrolist.shared.ui.navigation.blockInput
 import com.metrolist.shared.ui.navigation.navigationPopupSource
-import com.metrolist.shared.ui.theme.uiEnhanced
 import com.metrolist.shared.utils.ShareUrls
 import com.metrolist.shared.utils.formatDuration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import org.koin.core.context.GlobalContext
 import kotlin.math.abs
@@ -154,35 +157,33 @@ import com.metrolist.shared.ui.components.SleepTimerDialog as SharedSleepTimerDi
 @Composable
 fun PersistentPlayerDrawer(
     colorScheme: ColorScheme,
+    preferredWidth: Dp,
     availableWidth: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val preferredWidth =
-        when (AdaptiveWidthBreakpoint.of(currentWindowAdaptiveInfoV2().windowSizeClass.minWidthDp.dp)) {
-            AdaptiveWidthBreakpoint.COMPACT -> 300.dp
-            AdaptiveWidthBreakpoint.MEDIUM, AdaptiveWidthBreakpoint.EXPANDED -> 320.dp
-            else -> 400.dp
-        }
     val drawerOpen =
         UiState.showPersistentPlayerDrawer &&
             PlayerState.currentTrack != null &&
             availableWidth >= 280.dp
-    val targetDrawerWidth = if (drawerOpen) minOf(preferredWidth, availableWidth) else 0.dp
-    val animatedDrawerWidth by animateDpAsState(
-        targetValue = targetDrawerWidth,
-        animationSpec = tween(durationMillis = 280, easing = EaseOutCubic),
-        label = "queueDrawerWidth",
-    )
+    val drawerWidth = minOf(preferredWidth, availableWidth)
     AnimatedVisibility(
         visible = drawerOpen,
         modifier = modifier.fillMaxHeight(),
-        enter = fadeIn(animationSpec = tween(200)),
-        exit = fadeOut(animationSpec = tween(150)),
+        enter =
+            expandHorizontally(
+                expandFrom = Alignment.End,
+                animationSpec = tween(durationMillis = 280, easing = EaseOutCubic),
+            ) + fadeIn(animationSpec = tween(200)),
+        exit =
+            shrinkHorizontally(
+                shrinkTowards = Alignment.End,
+                animationSpec = tween(durationMillis = 250, easing = EaseOutCubic),
+            ) + fadeOut(animationSpec = tween(150)),
     ) {
         DesktopQueueContent(
             onDismiss = { UiState.showPersistentPlayerDrawer = false },
             colorScheme = colorScheme,
-            modifier = Modifier.width(animatedDrawerWidth).blockInput(!drawerOpen || animatedDrawerWidth != targetDrawerWidth),
+            modifier = Modifier.width(drawerWidth).blockInput(!drawerOpen),
         )
     }
 }
@@ -190,28 +191,18 @@ fun PersistentPlayerDrawer(
 @Composable
 fun LyricsDrawer(
     colorScheme: ColorScheme,
+    preferredWidth: Dp,
     availableWidth: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val preferredWidth =
-        when (AdaptiveWidthBreakpoint.of(currentWindowAdaptiveInfoV2().windowSizeClass.minWidthDp.dp)) {
-            AdaptiveWidthBreakpoint.COMPACT -> 300.dp
-            AdaptiveWidthBreakpoint.MEDIUM, AdaptiveWidthBreakpoint.EXPANDED -> 320.dp
-            else -> 420.dp
-        }
     val drawerOpen =
         UiState.showLyricsDrawer &&
             PlayerState.currentTrack != null &&
             availableWidth >= 280.dp
-    val targetDrawerWidth = if (drawerOpen) minOf(preferredWidth, availableWidth) else 0.dp
-    val animatedDrawerWidth by animateDpAsState(
-        targetValue = targetDrawerWidth,
-        animationSpec = tween(durationMillis = 280, easing = EaseOutCubic),
-        label = "lyricsDrawerWidth",
-    )
+    val drawerWidth = minOf(preferredWidth, availableWidth)
     LyricsDrawer(
         drawerOpen = drawerOpen,
-        animatedDrawerWidth = animatedDrawerWidth,
+        animatedDrawerWidth = drawerWidth,
         colorScheme = colorScheme,
         modifier = modifier,
         onClose = { UiState.showLyricsDrawer = false },
@@ -235,12 +226,14 @@ internal fun SleepTimerDialog(onDismiss: () -> Unit) {
                 stopAfterCurrentSong = PlayerState.sleepTimerStopAfterCurrentSong,
                 fadeOut = PlayerState.sleepTimerFadeOut,
                 finishCurrentSong = PlayerState.sleepTimerFinishCurrentSong,
+                stopAtEndOfPlaylist = PlayerState.sleepTimerStopAtEndOfPlaylist,
             ),
         onDismiss = onDismiss,
         onStart = { durationMs, fadeOut, finishCurrentSong ->
             PlayerState.startSleepTimer(durationMs, stopAfterCurrentSong = false, fadeOut = fadeOut, finishCurrentSong = finishCurrentSong)
         },
         onStopAfterCurrentSong = { fadeOut -> PlayerState.startSleepTimer(0L, stopAfterCurrentSong = true, fadeOut = fadeOut) },
+        onStopAtEndOfPlaylist = PlayerState::stopSleepTimerAtEndOfPlaylist,
         onCancelTimer = PlayerState::clearSleepTimer,
         allowEndOfSong = !PlayerState.isLiveStream,
     )
@@ -260,15 +253,16 @@ fun MetrolistPlayPauseButton(
     val isPressed by interactionSource.collectIsPressedAsState()
     val isHovered by interactionSource.collectIsHoveredAsState()
 
-    val scale by animateFloatAsState(
-        targetValue =
-            when {
-                isPressed -> 0.92f
-                isHovered -> 1.08f
-                else -> 1f
-            },
-        animationSpec = spring(dampingRatio = 0.75f),
-    )
+    val scaleState =
+        animateFloatAsState(
+            targetValue =
+                when {
+                    isPressed -> 0.92f
+                    isHovered -> 1.08f
+                    else -> 1f
+                },
+            animationSpec = spring(dampingRatio = 0.75f),
+        )
 
     val width by animateDpAsState(if (isWide) 120.dp else 56.dp)
     val height = 48.dp
@@ -279,8 +273,11 @@ fun MetrolistPlayPauseButton(
         modifier =
             modifier
                 .size(width = width, height = height)
-                .scale(scale)
-                .hoverable(interactionSource),
+                .graphicsLayer {
+                    val scale = scaleState.value
+                    scaleX = scale
+                    scaleY = scale
+                }.hoverable(interactionSource),
         shapes = ButtonDefaults.shapes(shape = RoundedCornerShape(shapeRadius)),
         colors =
             ButtonDefaults.filledTonalButtonColors(
@@ -362,6 +359,8 @@ fun PlayerSlider(
     showThumb: Boolean = true,
     valueProvider: () -> Float = { value },
     bufferedValueProvider: () -> Float = { bufferedValue },
+    songId: String? = null,
+    metroTransitionState: MetroProgressTransitionState = remember { MetroProgressTransitionState() },
 ) {
     PlaybackProgressSlider(
         value = value,
@@ -381,8 +380,10 @@ fun PlayerSlider(
                 inactiveTrackColor = color.copy(alpha = 0.24f),
                 disabledInactiveTrackColor = color.copy(alpha = 0.24f),
             ),
-        bufferedFraction = bufferedValueProvider(),
+        bufferedFractionProvider = bufferedValueProvider,
         modifier = modifier,
+        metroTransitionState = metroTransitionState,
+        songId = songId,
     )
 }
 
@@ -391,6 +392,8 @@ fun LiveProgressBar(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
     style: SliderStyle = Settings.shared.sliderStyle,
+    songId: String? = PlayerState.currentTrackOccurrenceId,
+    metroTransitionState: MetroProgressTransitionState = remember { MetroProgressTransitionState() },
 ) {
     PlayerSlider(
         value = 1f,
@@ -404,6 +407,8 @@ fun LiveProgressBar(
         enabled = false,
         showThumb = false,
         modifier = modifier,
+        songId = songId,
+        metroTransitionState = metroTransitionState,
     )
 }
 
@@ -411,72 +416,72 @@ fun LiveProgressBar(
 @Composable
 private fun StandardPlayerProgress(colorScheme: ColorScheme) {
     if (UiState.videoFullscreenObscuresPlayer) return
-    val playerPosition = rememberPlaybackSecondPosition()
     val playerBufferedPosition = PlayerState.playbackBufferedPosition.collectAsSecondsState()
     val playerDuration by PlayerState.playbackDuration.collectAsState()
     val isPlaying = PlayerState.isPlaying
     val isListenTogetherGuest = ListenTogetherState.isListenTogetherGuest()
 
     val isLive = playerIsLiveStream()
+    val currentSongId = PlayerState.currentTrackOccurrenceId
+    val metroTransitionState = remember { MetroProgressTransitionState() }
     var sliderWidthPx by remember { mutableIntStateOf(0) }
     val smoothPosition = rememberPlayerProgressPosition(playerDuration, sliderWidthPx, isLive)
     // Read the initial slider value without subscribing this row to position samples.
     val sampledProgress = if (playerDuration > 0L) PlayerState.playbackPosition.value.toFloat() / playerDuration else 0f
     val maxProgress = if (PlayerState.isCrossfading) 0.995f else 1f
 
-    var isDragging by remember { mutableStateOf(false) }
+    val isDragging = remember { mutableStateOf(false) }
     var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
     var dragStartPosMs by remember { mutableLongStateOf(-1L) }
-    var sliderValue by remember { mutableFloatStateOf(0f) }
+    val sliderValue = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(pendingSeekTargetMs) {
-        if (pendingSeekTargetMs != null) {
-            delay(1200.milliseconds)
-            pendingSeekTargetMs = null
-        }
-    }
-
-    LaunchedEffect(isDragging, pendingSeekTargetMs, dragStartPosMs) {
-        if (isDragging) return@LaunchedEffect
         val targetMs = pendingSeekTargetMs ?: return@LaunchedEffect
-        PlayerState.playbackPosition.collect { sample ->
-            if (sample != dragStartPosMs && abs(sample - targetMs) < 2000L) {
+        val timeout =
+            launch {
+                delay(1200.milliseconds)
                 pendingSeekTargetMs = null
             }
+        try {
+            PlayerState.playbackPosition.collect { sample ->
+                if (!isDragging.value && sample != dragStartPosMs && abs(sample - targetMs) < 2000L) {
+                    pendingSeekTargetMs = null
+                }
+            }
+        } finally {
+            timeout.cancel()
         }
     }
 
     val canSeek = !isListenTogetherGuest && !isLive
 
-    val displayPosition = {
-        when {
-            isDragging || pendingSeekTargetMs != null -> (sliderValue * playerDuration).toLong()
-
-            isLive -> playerPosition.value
-
-            // The seek bar's clock, so the label changes in the same repaint as a progress step.
-            else -> smoothPosition.longValue
-        }
-    }
-
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.Absolute.spacedBy(14.dp),
     ) {
         if (isLive) {
+            val playerPosition = rememberPlaybackSecondPosition()
             LiveBadge()
             LiveProgressBar(
                 modifier = Modifier.weight(1f),
                 color = colorScheme.primary,
+                songId = currentSongId,
+                metroTransitionState = metroTransitionState,
             )
             PlayerProgressTime(
-                positionProvider = displayPosition,
+                positionProvider = { playerPosition.value },
                 style = MaterialTheme.typography.labelMedium,
                 color = colorScheme.onSurfaceVariant,
                 modifier = Modifier.widthIn(min = 52.dp),
                 textAlign = TextAlign.Center,
             )
         } else {
+            val displayPosition = {
+                when {
+                    isDragging.value || pendingSeekTargetMs != null -> (sliderValue.floatValue * playerDuration).toLong()
+                    else -> smoothPosition.longValue
+                }
+            }
             PlayerProgressTime(
                 positionProvider = displayPosition,
                 style = MaterialTheme.typography.labelMedium,
@@ -485,29 +490,31 @@ private fun StandardPlayerProgress(colorScheme: ColorScheme) {
                 textAlign = TextAlign.Center,
             )
             PlayerSlider(
-                value = if (isDragging || pendingSeekTargetMs != null) sliderValue else sampledProgress.coerceIn(0f, maxProgress),
+                value = sampledProgress.coerceIn(0f, maxProgress),
+                songId = currentSongId,
+                metroTransitionState = metroTransitionState,
                 valueProvider = {
                     when {
-                        isDragging || pendingSeekTargetMs != null -> sliderValue
+                        isDragging.value || pendingSeekTargetMs != null -> sliderValue.floatValue
                         playerDuration > 0L -> (smoothPosition.longValue.toFloat() / playerDuration.toFloat()).coerceIn(0f, maxProgress)
                         else -> 0f
                     }
                 },
                 onValueChange = {
                     if (canSeek) {
-                        if (!isDragging) {
-                            isDragging = true
+                        if (!isDragging.value) {
+                            isDragging.value = true
                             dragStartPosMs = PlayerState.playbackPosition.value
                         }
                         pendingSeekTargetMs = null
-                        sliderValue = it
+                        sliderValue.floatValue = it
                     }
                 },
                 onValueChangeFinished = {
                     if (canSeek) {
-                        val targetMs = (sliderValue * playerDuration).toLong()
-                        PlayerState.seekTo(sliderValue)
-                        isDragging = false
+                        val targetMs = (sliderValue.floatValue * playerDuration).toLong()
+                        PlayerState.seekTo(sliderValue.floatValue)
+                        isDragging.value = false
                         pendingSeekTargetMs = targetMs
                     }
                 },
@@ -578,7 +585,6 @@ fun StandardBottomPlayer(
                 )
             }
 
-            val artists = PlayerState.currentTrack?.artists ?: emptyList()
             val isLiked = PlayerState.currentTrack?.let { SongLikeState.isLikedAsState(it.id) } == true
 
             // Component fit: the labeled controls and like and share buttons need 960 dp beside the track info.
@@ -606,108 +612,15 @@ fun StandardBottomPlayer(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val compactCoverInteractionSource = remember { MutableInteractionSource() }
-                        val isCompactCoverHovered by compactCoverInteractionSource.collectIsHoveredAsState()
-                        val compactCoverOverlayAlpha by animateFloatAsState(
-                            targetValue = if (isCompactCoverHovered) 1f else 0f,
-                            animationSpec = spring(stiffness = Spring.StiffnessHigh),
-                        )
-                        Box(
-                            modifier =
-                                Modifier
-                                    .songThumbSize(PlayerState.currentTrack, 44.dp)
-                                    .clip(RoundedCornerShape(uiEnhanced(4.dp, 8.dp)))
-                                    .hoverable(compactCoverInteractionSource)
-                                    .clickable(
-                                        indication = null,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                    ) { PlayerState.enterExpanded() },
-                        ) {
-                            AsyncImage(
-                                url = PlayerState.currentArtworkUrl ?: "",
-                                artworkPreview = PlayerState.artworkPreview,
-                                modifier =
-                                    Modifier
-                                        .fillMaxSize()
-                                        .desktopPlayerArtwork(PlayerState.currentTrack?.id),
-                                contentScale = if (Settings.shared.cropAlbumArt) ContentScale.Crop else ContentScale.Fit,
-                            )
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer { alpha = compactCoverOverlayAlpha }
-                                        .background(Color.Black.copy(alpha = 0.6f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    MetrolistIcons.Outlined.KeyboardArrowUp,
-                                    contentDescription = stringResource(Res.string.expand),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
+                        PlayerBarCover(44.dp)
                         Spacer(Modifier.width(8.dp))
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            val trackMarquee =
-                                rememberTrackMarquee(
-                                    PlayerState.currentTrack?.id.orEmpty(),
-                                    !UiState.videoFullscreenObscuresPlayer,
-                                    10_000L,
-                                )
-                            Text(
-                                PlayerState.currentTrack?.title ?: stringResource(Res.string.not_playing),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                color = colorScheme.onSurface,
-                                modifier =
-                                    Modifier
-                                        .wrapContentWidth(Alignment.Start)
-                                        .then(trackMarquee)
-                                        .clickable(
-                                            enabled = PlayerState.currentTrack != null,
-                                            indication = null,
-                                            interactionSource = remember { MutableInteractionSource() },
-                                        ) { openCurrentTrackCollection() },
-                            )
-
-                            Row(
-                                modifier =
-                                trackMarquee,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                artists.forEachIndexed { idx, artist ->
-                                    Text(
-                                        text = artist.displayName,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        modifier =
-                                            Modifier.clickable(
-                                                enabled = artist.id != null,
-                                                indication = null,
-                                                interactionSource = remember { MutableInteractionSource() },
-                                            ) {
-                                                artist.id?.let { ArtistState.fetchArtistData(it) }
-                                            },
-                                    )
-                                    if (idx < artists.lastIndex) {
-                                        Text(
-                                            ", ",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                if (PlayerState.currentTrack?.isExplicit == true) {
-                                    Spacer(Modifier.width(4.dp))
-                                    ExplicitBadge()
-                                }
-                            }
-                        }
+                        PlayerBarTrackText(
+                            titleStyle = MaterialTheme.typography.bodyMedium,
+                            artistStyle = MaterialTheme.typography.bodySmall,
+                            colorScheme = colorScheme,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
 
                     Spacer(Modifier.width(8.dp))
@@ -716,58 +629,11 @@ fun StandardBottomPlayer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        PlayerLikeShareButtons(
-                            isLiked = isLiked,
-                            onLikeClick = { PlayerState.currentTrack?.let { PlayerState.toggleLike(it) } },
-                            onShareClick = {
-                                PlayerState.currentTrack?.let { track ->
-                                    AppState.shareLink(ShareUrls.song(track.id), track.title)
-                                }
-                            },
-                            onAltShareClick = { onCopied ->
-                                PlayerState.currentTrack?.let { track ->
-                                    AppState.shareLink(ShareUrls.song(track.id), track.title, onCopied)
-                                }
-                            },
-                            groupHeight = 36.dp,
-                            iconSize = 18.dp,
-                        )
+                        PlayerBarLikeShareButtons(isLiked)
 
                         if (!isListenTogetherGuest) {
                             Spacer(Modifier.width(8.dp))
-
-                            Surface(
-                                shape = CircleShape,
-                                color = colorScheme.primaryContainer,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                IconButton(
-                                    onClick = { PlayerState.togglePlay() },
-                                    modifier = Modifier.fillMaxSize(),
-                                    shapes = IconButtonDefaults.shapes(),
-                                ) {
-                                    if (PlayerState.isPlaybackLoading) {
-                                        LoadingIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            color = colorScheme.onPrimaryContainer,
-                                        )
-                                    } else {
-                                        Icon(
-                                            if (PlayerState.isPlaying) {
-                                                MetrolistIcons.Rounded.Pause
-                                            } else {
-                                                MetrolistIcons.Rounded.PlayArrow
-                                            },
-                                            contentDescription =
-                                                stringResource(
-                                                    if (PlayerState.isPlaying) Res.string.pause else Res.string.play,
-                                                ),
-                                            tint = colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                            }
+                            CompactPlayPauseButton(colorScheme)
                         }
 
                         Spacer(Modifier.width(8.dp))
@@ -808,24 +674,10 @@ fun StandardBottomPlayer(
                                 }
                             }
 
-                            PlayerMenuPanel(
-                                expanded = playerMenu.expanded,
-                                offset = playerMenu.offset,
-                                onDismiss = playerMenu::dismiss,
-                                onShowAddToPlaylistDialog = {
-                                    playerMenu.dismiss()
-                                    PlayerState.currentTrack?.let { song ->
-                                        PlayerState.showAddToPlaylistSong = song
-                                    }
-                                },
-                                onShowDetailsDialog = {
-                                    playerMenu.dismiss()
-                                    showDetailsDialog = true
-                                },
-                                onShowSleepTimerDialog = {
-                                    playerMenu.dismiss()
-                                    showSleepDialog = true
-                                },
+                            PlayerBarMenu(
+                                menu = playerMenu,
+                                onShowDetails = { showDetailsDialog = true },
+                                onShowSleepTimer = { showSleepDialog = true },
                             )
                         }
                     }
@@ -845,228 +697,30 @@ fun StandardBottomPlayer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = if (isCentered) Arrangement.Center else Arrangement.Start,
                         ) {
-                            val standardCoverInteractionSource = remember { MutableInteractionSource() }
-                            val isStandardCoverHovered by standardCoverInteractionSource.collectIsHoveredAsState()
-                            val standardCoverOverlayAlpha by animateFloatAsState(
-                                targetValue = if (isStandardCoverHovered) 1f else 0f,
-                                animationSpec = spring(stiffness = Spring.StiffnessHigh),
-                            )
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .songThumbSize(PlayerState.currentTrack, 48.dp)
-                                        .clip(RoundedCornerShape(uiEnhanced(4.dp, 8.dp)))
-                                        .hoverable(standardCoverInteractionSource)
-                                        .clickable(
-                                            indication = null,
-                                            interactionSource = remember { MutableInteractionSource() },
-                                        ) { PlayerState.enterExpanded() },
-                            ) {
-                                AsyncImage(
-                                    url = PlayerState.currentArtworkUrl ?: "",
-                                    artworkPreview = PlayerState.artworkPreview,
-                                    modifier =
-                                        Modifier
-                                            .fillMaxSize()
-                                            .desktopPlayerArtwork(PlayerState.currentTrack?.id),
-                                    contentScale = if (Settings.shared.cropAlbumArt) ContentScale.Crop else ContentScale.Fit,
-                                )
-                                Box(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer { alpha = standardCoverOverlayAlpha }
-                                            .background(Color.Black.copy(alpha = 0.6f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        MetrolistIcons.Outlined.KeyboardArrowUp,
-                                        contentDescription = stringResource(Res.string.expand),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                            }
+                            PlayerBarCover(48.dp)
                             Spacer(Modifier.width(8.dp))
 
-                            Column(modifier = Modifier.weight(1f, fill = false)) {
-                                val trackMarquee =
-                                    rememberTrackMarquee(
-                                        PlayerState.currentTrack?.id.orEmpty(),
-                                        !UiState.videoFullscreenObscuresPlayer,
-                                        10_000L,
-                                    )
-                                Text(
-                                    PlayerState.currentTrack?.title ?: stringResource(Res.string.not_playing),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    color = colorScheme.onSurface,
-                                    modifier =
-                                        Modifier
-                                            .wrapContentWidth(Alignment.Start)
-                                            .then(trackMarquee)
-                                            .clickable(
-                                                enabled = PlayerState.currentTrack != null,
-                                                indication = null,
-                                                interactionSource = remember { MutableInteractionSource() },
-                                            ) { openCurrentTrackCollection() },
-                                )
-
-                                Row(
-                                    modifier =
-                                    trackMarquee,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    artists.forEachIndexed { idx, artist ->
-                                        Text(
-                                            text = artist.displayName,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            modifier =
-                                                Modifier.clickable(
-                                                    enabled = artist.id != null,
-                                                    indication = null,
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                ) {
-                                                    artist.id?.let { ArtistState.fetchArtistData(it) }
-                                                },
-                                        )
-                                        if (idx < artists.lastIndex) {
-                                            Text(
-                                                ", ",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                    if (PlayerState.currentTrack?.isExplicit == true) {
-                                        Spacer(Modifier.width(4.dp))
-                                        ExplicitBadge()
-                                    }
-                                }
-                            }
+                            PlayerBarTrackText(
+                                titleStyle = MaterialTheme.typography.titleMedium,
+                                artistStyle = MaterialTheme.typography.bodyMedium,
+                                colorScheme = colorScheme,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
 
                             if (isWide) {
                                 Spacer(Modifier.width(12.dp))
 
                                 Box {
-                                    PlayerLikeShareButtons(
+                                    PlayerBarLikeShareButtons(
                                         isLiked = isLiked,
-                                        onLikeClick = { PlayerState.currentTrack?.let { PlayerState.toggleLike(it) } },
-                                        onShareClick = {
-                                            PlayerState.currentTrack?.let { track ->
-                                                AppState.shareLink(ShareUrls.song(track.id), track.title)
-                                            }
-                                        },
-                                        onAltShareClick = { onCopied ->
-                                            PlayerState.currentTrack?.let { track ->
-                                                AppState.shareLink(ShareUrls.song(track.id), track.title, onCopied)
-                                            }
-                                        },
-                                        onMoreClick = { playerMenu.openAnchored() },
+                                        onMoreClick = playerMenu::openAnchored,
                                         isMoreActive = playerMenu.expanded,
-                                        groupHeight = 36.dp,
-                                        iconSize = 18.dp,
                                     )
 
-                                    PlayerMenuPanel(
-                                        expanded = playerMenu.expanded,
-                                        offset = playerMenu.offset,
-                                        onDismiss = playerMenu::dismiss,
-                                        onShowAddToPlaylistDialog = {
-                                            playerMenu.dismiss()
-                                            PlayerState.currentTrack?.let { song ->
-                                                PlayerState.showAddToPlaylistSong = song
-                                            }
-                                        },
-                                        onShowDetailsDialog = {
-                                            playerMenu.dismiss()
-                                            showDetailsDialog = true
-                                        },
-                                        onShowSleepTimerDialog = {
-                                            playerMenu.dismiss()
-                                            showSleepDialog = true
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    val controlsSection: @Composable (Modifier) -> Unit = { sectionModifier ->
-                        Row(
-                            modifier = sectionModifier.fillMaxHeight(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = if (swapControls) Arrangement.Start else Arrangement.Center,
-                        ) {
-                            if (!isListenTogetherGuest) {
-                                if (Settings.shared.playerType == PlayerType.VINTAGE ||
-                                    Settings.shared.playerType == PlayerType.CLASSIC
-                                ) {
-                                    VintagePlayerControls(
-                                        text =
-                                            VintagePlayerControlsText(
-                                                previous = stringResource(Res.string.previous),
-                                                play = stringResource(Res.string.play),
-                                                pause = stringResource(Res.string.pause),
-                                                next = stringResource(Res.string.next),
-                                            ),
-                                        isPlaying = PlayerState.isPlaying,
-                                        isLoading = PlayerState.isPlaybackLoading,
-                                        onSkipPrevious =
-                                            if (PlayerState.canSkipPrevious) {
-                                                { PlayerState.skipPrevious() }
-                                            } else {
-                                                null
-                                            },
-                                        onTogglePlay = { PlayerState.togglePlay() },
-                                        onSkipNext = { PlayerState.skipNext() },
-                                        sideButtonColor = MaterialTheme.colorScheme.onSurface,
-                                        buttonSize = if (isCompact) 52.dp else 60.dp,
-                                        playButtonSize = if (isCompact) 56.dp else 64.dp,
-                                        iconSize = if (isCompact) 40.dp else 48.dp,
-                                        playIconSize = if (isCompact) 46.dp else 56.dp,
-                                        spacing = if (isCompact) 12.dp else 20.dp,
-                                        modifier =
-                                            Modifier.widthIn(
-                                                max =
-                                                    when {
-                                                        isMedium -> 260.dp
-                                                        else -> 320.dp
-                                                    },
-                                            ),
-                                    )
-                                } else {
-                                    PlayerPrimaryControls(
-                                        isPlaying = PlayerState.isPlaying,
-                                        isLoading = PlayerState.isPlaybackLoading,
-                                        playText = stringResource(Res.string.play),
-                                        pauseText = stringResource(Res.string.pause),
-                                        onSkipPrevious =
-                                            if (PlayerState.canSkipPrevious) {
-                                                { PlayerState.skipPrevious() }
-                                            } else {
-                                                null
-                                            },
-                                        onTogglePlay = { PlayerState.togglePlay() },
-                                        onSkipNext = { PlayerState.skipNext() },
-                                        modifier =
-                                            Modifier.widthIn(
-                                                max =
-                                                    when {
-                                                        isMedium -> 220.dp
-                                                        else -> 280.dp
-                                                    },
-                                            ),
-                                        buttonHeight = controlsButtonHeight,
-                                        showLabels = isWide,
-                                        sideButtonContainerColor = colorScheme.surfaceContainerHighest,
-                                        sideButtonContentColor = colorScheme.onSurfaceVariant,
-                                        centerButtonContainerColor = colorScheme.primaryContainer,
-                                        centerButtonContentColor = colorScheme.onPrimaryContainer,
-                                        useRoundedRect = Settings.shared.useRoundedRectPlayButton,
+                                    PlayerBarMenu(
+                                        menu = playerMenu,
+                                        onShowDetails = { showDetailsDialog = true },
+                                        onShowSleepTimer = { showSleepDialog = true },
                                     )
                                 }
                             }
@@ -1086,14 +740,32 @@ fun StandardBottomPlayer(
                     val actionsWeight = if (swapControls && isMedium) 1.8f else 1f
 
                     if (swapControls) {
-                        controlsSection(Modifier.weight(controlsWeight))
+                        StandardBottomPlayerControls(
+                            isListenTogetherGuest = isListenTogetherGuest,
+                            swapControls = true,
+                            isCompact = isCompact,
+                            isMedium = isMedium,
+                            isWide = isWide,
+                            controlsButtonHeight = controlsButtonHeight,
+                            colorScheme = colorScheme,
+                            modifier = Modifier.weight(controlsWeight),
+                        )
                         Spacer(Modifier.width(sectionGap))
                         songInfoSection(Modifier.weight(songInfoWeight), true)
                         Spacer(Modifier.width(sectionGap))
                     } else {
                         songInfoSection(Modifier.weight(1f), false)
                         Spacer(Modifier.width(sectionGap))
-                        controlsSection(Modifier)
+                        StandardBottomPlayerControls(
+                            isListenTogetherGuest = isListenTogetherGuest,
+                            swapControls = false,
+                            isCompact = isCompact,
+                            isMedium = isMedium,
+                            isWide = isWide,
+                            controlsButtonHeight = controlsButtonHeight,
+                            colorScheme = colorScheme,
+                            modifier = Modifier,
+                        )
                         Spacer(Modifier.width(sectionGap))
                     }
 
@@ -1158,6 +830,291 @@ fun StandardBottomPlayer(
             song = PlayerState.currentTrack,
             onDismiss = { showDetailsDialog = false },
         )
+    }
+}
+
+@Composable
+private fun PlayerBarCover(size: Dp) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (isHovered) 1f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+    )
+    Box(
+        modifier =
+            Modifier
+                .songThumbSize(PlayerState.currentTrack, size)
+                .clip(RoundedCornerShape(8.dp))
+                .hoverable(interactionSource)
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                ) { PlayerState.enterExpanded() },
+    ) {
+        AsyncImage(
+            url = PlayerState.currentArtworkUrl ?: "",
+            artworkPreview = PlayerState.artworkPreview,
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .desktopPlayerArtwork(PlayerState.currentTrack?.id),
+            contentScale = if (Settings.shared.cropAlbumArt) ContentScale.Crop else ContentScale.Fit,
+        )
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = overlayAlpha }
+                    .background(Color.Black.copy(alpha = 0.6f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                MetrolistIcons.Outlined.KeyboardArrowUp,
+                contentDescription = stringResource(Res.string.expand),
+                tint = Color.White,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerBarTrackText(
+    titleStyle: TextStyle,
+    artistStyle: TextStyle,
+    colorScheme: ColorScheme,
+    modifier: Modifier = Modifier,
+) {
+    val artists = PlayerState.currentTrack?.artists.orEmpty()
+    Column(modifier) {
+        val trackMarquee =
+            rememberTrackMarquee(
+                PlayerState.currentTrack?.id.orEmpty(),
+                !UiState.videoFullscreenObscuresPlayer,
+                10_000L,
+            )
+        Text(
+            PlayerState.currentTrack?.title ?: stringResource(Res.string.not_playing),
+            style = titleStyle,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            color = colorScheme.onSurface,
+            modifier =
+                Modifier
+                    .wrapContentWidth(Alignment.Start)
+                    .then(trackMarquee)
+                    .clickable(
+                        enabled = PlayerState.currentTrack != null,
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                    ) { openCurrentTrackCollection() },
+        )
+
+        Row(
+            modifier =
+            trackMarquee,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (PlayerState.currentTrack?.isExplicit == true) {
+                ExplicitBadge()
+                Spacer(Modifier.width(4.dp))
+            }
+            artists.forEachIndexed { idx, artist ->
+                Text(
+                    text = artist.displayName,
+                    style = artistStyle,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier =
+                        Modifier.clickable(
+                            enabled = artist.id != null,
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                        ) {
+                            artist.id?.let { ArtistState.fetchArtistData(it) }
+                        },
+                )
+                if (idx < artists.lastIndex) {
+                    Text(
+                        ", ",
+                        style = artistStyle,
+                        color = colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerBarLikeShareButtons(
+    isLiked: Boolean,
+    onMoreClick: (() -> Unit)? = null,
+    isMoreActive: Boolean = false,
+) {
+    PlayerLikeShareButtons(
+        isLiked = isLiked,
+        onLikeClick = { PlayerState.currentTrack?.let { PlayerState.toggleLike(it) } },
+        onShareClick = {
+            PlayerState.currentTrack?.let { track ->
+                AppState.shareLink(ShareUrls.song(track.id), track.title)
+            }
+        },
+        onAltShareClick = { onCopied ->
+            PlayerState.currentTrack?.let { track ->
+                AppState.shareLink(ShareUrls.song(track.id), track.title, onCopied)
+            }
+        },
+        onMoreClick = onMoreClick,
+        isMoreActive = isMoreActive,
+        groupHeight = 36.dp,
+        iconSize = 18.dp,
+    )
+}
+
+@Composable
+private fun PlayerBarMenu(
+    menu: CursorContextMenuState,
+    onShowDetails: () -> Unit,
+    onShowSleepTimer: () -> Unit,
+) {
+    PlayerMenuPanel(
+        expanded = menu.expanded,
+        offset = menu.offset,
+        onDismiss = menu::dismiss,
+        onShowAddToPlaylistDialog = {
+            menu.dismiss()
+            PlayerState.currentTrack?.let { song ->
+                PlayerState.showAddToPlaylistSong = song
+            }
+        },
+        onShowDetailsDialog = {
+            menu.dismiss()
+            onShowDetails()
+        },
+        onShowSleepTimerDialog = {
+            menu.dismiss()
+            onShowSleepTimer()
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun CompactPlayPauseButton(colorScheme: ColorScheme) {
+    val isPlaying = PlayerState.isPlaying
+    val isLoading = PlayerState.isPlaybackLoading
+    Surface(
+        shape = CircleShape,
+        color = colorScheme.primaryContainer,
+        modifier = Modifier.size(36.dp),
+    ) {
+        IconButton(
+            onClick = { PlayerState.togglePlay() },
+            modifier = Modifier.fillMaxSize(),
+            shapes = IconButtonDefaults.shapes(),
+        ) {
+            if (isLoading) {
+                LoadingIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = colorScheme.onPrimaryContainer,
+                )
+            } else {
+                Icon(
+                    if (isPlaying) MetrolistIcons.Rounded.Pause else MetrolistIcons.Rounded.PlayArrow,
+                    contentDescription = stringResource(if (isPlaying) Res.string.pause else Res.string.play),
+                    tint = colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandardBottomPlayerControls(
+    isListenTogetherGuest: Boolean,
+    swapControls: Boolean,
+    isCompact: Boolean,
+    isMedium: Boolean,
+    isWide: Boolean,
+    controlsButtonHeight: Dp,
+    colorScheme: ColorScheme,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxHeight(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (swapControls) Arrangement.Start else Arrangement.Center,
+    ) {
+        if (!isListenTogetherGuest) {
+            val isPlaying = PlayerState.isPlaying
+            val isLoading = PlayerState.isPlaybackLoading
+            val onSkipPrevious: (() -> Unit)? =
+                if (PlayerState.canSkipPrevious) {
+                    { PlayerState.skipPrevious() }
+                } else {
+                    null
+                }
+            if (Settings.shared.playerType == PlayerType.VINTAGE ||
+                Settings.shared.playerType == PlayerType.CLASSIC
+            ) {
+                VintagePlayerControls(
+                    text =
+                        VintagePlayerControlsText(
+                            previous = stringResource(Res.string.previous),
+                            play = stringResource(Res.string.play),
+                            pause = stringResource(Res.string.pause),
+                            next = stringResource(Res.string.next),
+                        ),
+                    isPlaying = isPlaying,
+                    isLoading = isLoading,
+                    onSkipPrevious = onSkipPrevious,
+                    onTogglePlay = { PlayerState.togglePlay() },
+                    onSkipNext = { PlayerState.skipNext() },
+                    sideButtonColor = MaterialTheme.colorScheme.onSurface,
+                    buttonSize = if (isCompact) 52.dp else 60.dp,
+                    playButtonSize = if (isCompact) 56.dp else 64.dp,
+                    iconSize = if (isCompact) 40.dp else 48.dp,
+                    playIconSize = if (isCompact) 46.dp else 56.dp,
+                    spacing = if (isCompact) 12.dp else 20.dp,
+                    modifier =
+                        Modifier.widthIn(
+                            max =
+                                when {
+                                    isMedium -> 260.dp
+                                    else -> 320.dp
+                                },
+                        ),
+                )
+            } else {
+                PlayerPrimaryControls(
+                    isPlaying = isPlaying,
+                    isLoading = isLoading,
+                    playText = stringResource(Res.string.play),
+                    pauseText = stringResource(Res.string.pause),
+                    onSkipPrevious = onSkipPrevious,
+                    onTogglePlay = { PlayerState.togglePlay() },
+                    onSkipNext = { PlayerState.skipNext() },
+                    modifier =
+                        Modifier.widthIn(
+                            max =
+                                when {
+                                    isMedium -> 220.dp
+                                    else -> 280.dp
+                                },
+                        ),
+                    buttonHeight = controlsButtonHeight,
+                    showLabels = isWide,
+                    sideButtonContainerColor = colorScheme.surfaceContainerHighest,
+                    sideButtonContentColor = colorScheme.onSurfaceVariant,
+                    centerButtonContainerColor = colorScheme.primaryContainer,
+                    centerButtonContentColor = colorScheme.onPrimaryContainer,
+                    useRoundedRect = Settings.shared.useRoundedRectPlayButton,
+                )
+            }
+        }
     }
 }
 

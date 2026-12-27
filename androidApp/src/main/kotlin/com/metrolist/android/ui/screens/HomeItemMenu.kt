@@ -5,7 +5,6 @@
 
 package com.metrolist.android.ui.screens
 
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,7 +23,7 @@ import com.metrolist.android.ui.menu.PodcastMenu
 import com.metrolist.android.ui.menu.SongDetailsSheet
 import com.metrolist.android.ui.menu.SongMenu
 import com.metrolist.android.ui.utils.playSong
-import com.metrolist.android.utils.startActivitySafely
+import com.metrolist.android.utils.shareText
 import com.metrolist.shared.api.musicvideo.MusicVideoResolver
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.refreshHistoryPlaylist
@@ -48,6 +47,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.refetchSongMetadata
 import com.metrolist.shared.model.toSongItem
+import com.metrolist.shared.playback.fromPlaylist
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.components.PopupContent
 import com.metrolist.shared.ui.components.isLikedAsState
@@ -56,8 +56,10 @@ import com.metrolist.shared.ui.menu.loadMediaItemSongs
 import com.metrolist.shared.utils.ShareUrls
 import com.metrolist.shared.utils.evictArtworkCache
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
@@ -86,22 +88,6 @@ internal fun HomeItemMenu(
     val scope = rememberCoroutineScope()
     var detailsSong by remember { mutableStateOf<SongItem?>(null) }
     var exportItem by remember { mutableStateOf<YTItem?>(null) }
-
-    fun share(
-        url: String,
-        chooserTitle: String,
-    ) {
-        val intent =
-            Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, url)
-            }
-        context.startActivitySafely(
-            Intent.createChooser(intent, chooserTitle).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            },
-        )
-    }
 
     fun withCollectionSongs(
         item: YTItem,
@@ -142,7 +128,7 @@ internal fun HomeItemMenu(
         playNext: Boolean,
     ) {
         withCollectionSongs(item) { songs ->
-            playerConnection?.addToQueue(songs, playNext)
+            playerConnection?.addToQueue(songs.fromPlaylist((item as? PlaylistItem)?.id), playNext)
         }
     }
 
@@ -160,7 +146,7 @@ internal fun HomeItemMenu(
                     onAddToQueue = { playerConnection?.addToQueue(song) },
                     onLike = { SongLikeState.toggleLike(song) },
                     onShare = {
-                        share(
+                        context.shareText(
                             ShareUrls.song(song.id),
                             shareSongText,
                         )
@@ -177,8 +163,10 @@ internal fun HomeItemMenu(
                         scope.launch {
                             val refreshed = refetchSongMetadata(database, musicVideoResolver, song)
                             if (refreshed != null) {
-                                imageLoader.evictArtworkCache(song.thumbnail)
-                                imageLoader.evictArtworkCache(refreshed.thumbnail)
+                                withContext(Dispatchers.IO) {
+                                    imageLoader.evictArtworkCache(song.thumbnail)
+                                    imageLoader.evictArtworkCache(refreshed.thumbnail)
+                                }
                                 onSongMetadataUpdated(refreshed)
                             }
                             Toast
@@ -204,7 +192,7 @@ internal fun HomeItemMenu(
                             playerConnection?.playPlaylist(item.id, item.title, shuffle = true)
                         },
                         onShare = {
-                            share(
+                            context.shareText(
                                 ShareUrls.playlist(item.id),
                                 sharePlaylistText,
                             )
@@ -225,7 +213,7 @@ internal fun HomeItemMenu(
                         playerConnection?.playAlbum(item.id, item.title, shuffle = true)
                     },
                     onShare = {
-                        share(
+                        context.shareText(
                             ShareUrls.album(item.id),
                             shareAlbumText,
                         )
@@ -247,7 +235,7 @@ internal fun HomeItemMenu(
                         }
                     },
                     onShare = {
-                        share(
+                        context.shareText(
                             ShareUrls.artist(item.id),
                             shareArtistText,
                         )
@@ -266,7 +254,7 @@ internal fun HomeItemMenu(
                         }
                     },
                     onShare = {
-                        share(
+                        context.shareText(
                             ShareUrls.podcast(item.id),
                             sharePodcastText,
                         )

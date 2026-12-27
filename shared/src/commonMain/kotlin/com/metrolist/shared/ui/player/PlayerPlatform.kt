@@ -11,11 +11,13 @@ import com.metrolist.shared.api.artwork.CanvasContentSource
 import com.metrolist.shared.api.artwork.YouTubeCanvasClip
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.ui.components.PlayerMenuAction
+import com.metrolist.shared.ui.settings.SettingsPageId
 import com.metrolist.shared.viewmodels.PlayerViewModel
 import com.metrolist.shared.youtube.playback.PlaybackResource
 
 data class PlayerArtworkCrossfade(
     val nextArtworkUrl: String? = null,
+    val isMix: Boolean = false,
     val progressProvider: () -> Float = { 0f },
 ) {
     val progress: Float get() = progressProvider()
@@ -23,7 +25,6 @@ data class PlayerArtworkCrossfade(
 
 @Stable
 interface PlayerPlatform {
-    val supportsPictureInPicture: Boolean
     val supportsVideoPlayback: Boolean
     val supportsCasting: Boolean
 
@@ -55,20 +56,14 @@ interface PlayerPlatform {
         lightStatusBars: Boolean?,
     )
 
-    fun enterPictureInPicture(
-        isPlaying: Boolean,
-        hasVideo: Boolean,
-    )
-
     @Composable
     fun MusicVideoSurface(
         modifier: Modifier,
         cornerRadius: Dp,
         fillContainer: Boolean,
         showControls: Boolean,
-        useSurfaceView: Boolean,
         onFullscreenClick: (() -> Unit)?,
-        onPiPClick: (() -> Unit)?,
+        showPlaceholder: Boolean = true,
     )
 
     @Composable
@@ -89,6 +84,7 @@ interface PlayerPlatform {
     @Composable
     fun PlayerMenu(
         viewModel: PlayerViewModel,
+        hasSleepTimerButton: Boolean,
         onDismiss: () -> Unit,
         onNavigateToAlbum: (String) -> Unit,
         onNavigateToArtist: (String) -> Unit,
@@ -111,6 +107,7 @@ interface PlayerPlatform {
         viewModel: PlayerViewModel,
         onDismiss: () -> Unit,
         onShowLyricsOffset: () -> Unit,
+        onOpenLyricsSettings: (SettingsPageId) -> Unit,
     )
 
     @Composable
@@ -122,8 +119,6 @@ interface PlayerPlatform {
     @Composable
     fun ModalSheet(
         onDismissRequest: () -> Unit,
-        sheetMaxWidth: Dp,
-        dragHandle: @Composable () -> Unit,
         content: @Composable ColumnScope.() -> Unit,
     )
 
@@ -139,7 +134,6 @@ interface PlayerPlatform {
     @Composable
     fun QueueMenu(
         song: SongItem,
-        durationText: String?,
         isLiked: Boolean,
         onDismiss: () -> Unit,
         onRemoveFromQueue: (() -> Unit)?,

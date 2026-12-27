@@ -2,24 +2,30 @@ package com.metrolist.desktop.window
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.currentCompositionLocalContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.awt.SwingWindow
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.window.DialogState
 import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.FrameWindowScope
-import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
+import com.metrolist.desktop.crash.WaylandFailure
 import com.metrolist.desktop.utils.WaylandScale
+import com.metrolist.shared.utils.OsUtil
 import dev.nucleusframework.window.tao.DecoratedDialog
 import dev.nucleusframework.window.tao.DecoratedWindow
 import dev.nucleusframework.window.tao.TaoWindow
@@ -29,6 +35,7 @@ import java.awt.EventQueue
 import javax.swing.JDialog
 import javax.swing.JFrame
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.system.exitProcess
 import androidx.compose.ui.window.ApplicationScope as AwtApplicationScope
 import dev.nucleusframework.window.tao.ApplicationScope as TaoApplicationScope
 import java.awt.Window as AwtWindow
@@ -90,7 +97,7 @@ internal fun runOnDesktopUiThread(action: () -> Unit) {
 
 internal fun desktopApplication(content: @Composable DesktopApplicationScope.() -> Unit) {
     if (WaylandScale.isNativeWaylandActive()) {
-        taoApplication {
+        taoApplication(exitProcessOnExit = false) {
             val taoScope = this
             val scope =
                 remember(taoScope) {
@@ -105,7 +112,7 @@ internal fun desktopApplication(content: @Composable DesktopApplicationScope.() 
                 scope.content()
             }
         }
-        return
+        exitProcess(0)
     }
 
     application {
@@ -123,6 +130,22 @@ internal fun desktopApplication(content: @Composable DesktopApplicationScope.() 
     }
 }
 
+internal enum class WindowFrameStyle {
+    System,
+
+    /** The app draws its own title bar. macOS keeps the native window buttons and corners on top of it. */
+    Custom,
+    Borderless,
+}
+
+private fun ComposeWindow.extendContentIntoMacTitleBar() {
+    rootPane.putClientProperty("apple.awt.fullWindowContent", true)
+    rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
+    rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
+    rootPane.putClientProperty("apple.awt.draggableWindowBackground", false)
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun DesktopWindow(
     onCloseRequest: () -> Unit,
@@ -130,7 +153,7 @@ internal fun DesktopWindow(
     state: WindowState = rememberWindowState(),
     visible: Boolean = true,
     icon: Painter? = null,
-    undecorated: Boolean = false,
+    frameStyle: WindowFrameStyle = WindowFrameStyle.System,
     transparent: Boolean = false,
     resizable: Boolean = true,
     alwaysOnTop: Boolean = false,
@@ -140,6 +163,12 @@ internal fun DesktopWindow(
     val taoAppScope = LocalTaoApplicationScope.current
     if (taoAppScope != null) {
         val compositionLocalContext = currentCompositionLocalContext
+        // Runs before DecoratedWindow creates the native window. A hidden window has nothing to open yet.
+        val _ =
+            remember(visible) {
+                if (visible) WaylandFailure.windowOpening()
+                visible
+            }
         taoAppScope.DecoratedWindow(
             onCloseRequest = onCloseRequest,
             state = state,
@@ -149,10 +178,11 @@ internal fun DesktopWindow(
             visible = visible,
             alwaysOnTop = alwaysOnTop,
             resizable = resizable,
-            undecorated = undecorated,
+            // Only Tao's custom frame requests client-side decorations from KWin.
+            undecorated = frameStyle == WindowFrameStyle.Borderless,
             transparent = transparent,
             compositionLocalContext = compositionLocalContext,
-            systemDecorations = !undecorated,
+            systemDecorations = frameStyle == WindowFrameStyle.System,
         ) {
             val tao = window
             val scope =
@@ -165,21 +195,36 @@ internal fun DesktopWindow(
                         override fun requestFocus() = tao.focus()
                     }
                 }
+            LaunchedEffect(visible) {
+                if (!visible) return@LaunchedEffect
+                // The second frame starts only after the driver has presented the first one.
+                repeat(2) { withFrameNanos {} }
+                WaylandFailure.windowSettled()
+            }
             scope.content()
         }
         return
     }
 
-    Window(
+    val macCustomFrame = OsUtil.isMac && frameStyle == WindowFrameStyle.Custom
+    SwingWindow(
         onCloseRequest = onCloseRequest,
         state = state,
         visible = visible,
         title = title,
         icon = icon,
-        undecorated = undecorated,
+        decoration =
+            if (frameStyle == WindowFrameStyle.System || macCustomFrame) {
+                WindowDecoration.SystemDefault
+            } else {
+                WindowDecoration.Undecorated()
+            },
         transparent = transparent,
         resizable = resizable,
         alwaysOnTop = alwaysOnTop,
+        // AWT reads these when it creates the native window. Setting them on a visible window changes its
+        // style mask, and a window restored to fullscreen then gets stuck with an opaque title bar.
+        init = { if (macCustomFrame) it.extendContentIntoMacTitleBar() },
     ) {
         val frame = window
         val scope =

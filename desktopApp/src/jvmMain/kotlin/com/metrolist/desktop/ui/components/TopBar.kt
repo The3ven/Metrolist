@@ -8,7 +8,6 @@
 package com.metrolist.desktop.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,7 +18,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,21 +30,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,6 +51,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.ButtonDefaults
@@ -73,11 +70,13 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -110,6 +109,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -118,6 +118,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
@@ -139,6 +140,7 @@ import com.metrolist.desktop.storage.DownloadManager
 import com.metrolist.desktop.storage.DownloadState
 import com.metrolist.desktop.storage.downloadQueueSummary
 import com.metrolist.desktop.ui.layouts.AccountMenu
+import com.metrolist.desktop.ui.layouts.LayoutUtils
 import com.metrolist.desktop.utils.WindowDragHandle
 import com.metrolist.desktop.window.DesktopWindowScope
 import com.metrolist.desktop.window.asComposeWindowScope
@@ -155,7 +157,6 @@ import com.metrolist.shared.generated.resources.download_error_generic
 import com.metrolist.shared.generated.resources.downloading
 import com.metrolist.shared.generated.resources.downloading_count
 import com.metrolist.shared.generated.resources.downloads
-import com.metrolist.shared.generated.resources.edit_sidebar
 import com.metrolist.shared.generated.resources.errors
 import com.metrolist.shared.generated.resources.exit_fullscreen
 import com.metrolist.shared.generated.resources.expand
@@ -189,13 +190,13 @@ import com.metrolist.shared.model.RepeatMode
 import com.metrolist.shared.model.previewThumbnailUrl
 import com.metrolist.shared.playlistimport.PlaylistImportProgressIndicator
 import com.metrolist.shared.settings.Settings
-import com.metrolist.shared.settings.displayName
+import com.metrolist.shared.settings.displayNames
 import com.metrolist.shared.ui.components.PlayerControlColors
 import com.metrolist.shared.ui.components.playbackMarquee
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.navigation.AdaptiveWidthBreakpoint
+import com.metrolist.shared.ui.navigation.LocalNavigator
 import com.metrolist.shared.ui.navigation.navigationPopupSource
-import com.metrolist.shared.ui.theme.uiEnhanced
 import com.metrolist.shared.ui.utils.DragScrollableColumn
 import com.metrolist.shared.ui.utils.verticalScrollWithDrag
 import com.metrolist.shared.utils.OsUtil
@@ -206,23 +207,18 @@ internal val DesktopTitleBarHeight = 48.dp
 
 @Composable
 fun DesktopWindowScope.CustomTitleBar(
-    title: String,
     colorScheme: ColorScheme,
     searchText: String,
     onSearchChange: (String) -> Unit,
     onSearchFocusChange: (Boolean) -> Unit,
     onMaximize: () -> Unit,
     requestBackgroundFocus: () -> Unit,
-    selectedNavIndex: Int = 0,
     hideSearch: Boolean = false,
-    onRefresh: (() -> Unit)? = null,
     canGoBack: Boolean,
     canGoForward: Boolean,
     onBack: () -> Unit,
     onForward: () -> Unit,
 ) {
-    var showAccountPanel by remember { mutableStateOf(false) }
-
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val isWindowTight = AdaptiveWidthBreakpoint.of(adaptiveInfo.windowSizeClass.minWidthDp.dp) < AdaptiveWidthBreakpoint.LARGE
     val searchWidth =
@@ -233,45 +229,30 @@ fun DesktopWindowScope.CustomTitleBar(
 
     val isMacOS = OsUtil.isMac
 
-    val navItems: @Composable () -> Unit = {
-        TopBarRefreshButton(onRefresh)
-    }
     val titlebarContent: @Composable () -> Unit = {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(DesktopTitleBarHeight)
-                    .background(colorScheme.surfaceContainer)
-                    .windowInsetsPadding(LocalCaptionBarInsets.current.only(WindowInsetsSides.Right))
-                    .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start,
-            ) {
+        TitleBarLayout(
+            background = colorScheme.surfaceContainer,
+            start = {
                 if (isMacOS) {
                     Spacer(Modifier.width(12.dp))
                 }
+                AccountMenuButton()
                 TopBarNavigationButtons(
                     canGoBack = canGoBack,
                     canGoForward = canGoForward,
                     onBack = onBack,
                     onForward = onForward,
                 )
-                navItems()
                 DevtoolsButton(colorScheme)
-            }
-
-            Box(
-                modifier = Modifier.weight(2f),
-                contentAlignment = Alignment.Center,
-            ) {
+            },
+            center = {
                 if (hideSearch) {
                     IconButton(onClick = { UiState.showFloatingSearch = true }, shapes = IconButtonDefaults.shapes()) {
-                        Icon(MetrolistIcons.Default.Search, contentDescription = stringResource(Res.string.search))
+                        Icon(
+                            MetrolistIcons.Default.Search,
+                            contentDescription = stringResource(Res.string.search),
+                            tint = colorScheme.onSurfaceVariant,
+                        )
                     }
                 } else {
                     M3ExpressiveSearchBar(
@@ -283,38 +264,18 @@ fun DesktopWindowScope.CustomTitleBar(
                         searchWidth = searchWidth,
                     )
                 }
-            }
-
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
+            },
+            end = {
                 if (!UiState.showSettings) {
                     PlaylistImportProgressIndicator()
                 }
                 ExpressiveDownloadIndicatorPill(colorScheme)
-                AccountMenuButton(
-                    showAccountMenu = showAccountPanel,
-                    onToggleAccountMenu = { showAccountPanel = !showAccountPanel },
-                    onDismissAccountMenu = { showAccountPanel = false },
-                    colorScheme = colorScheme,
-                )
-            }
-        }
+            },
+        )
     }
 
     if (isMacOS && !Settings.shared.enableSystemWindowFrame) {
-        val trafficLightOffset = if (UiState.isNativeFullscreen) 0.dp else 78.dp
-        Row(
-            modifier = Modifier.fillMaxWidth().height(DesktopTitleBarHeight).background(colorScheme.surfaceContainer),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (trafficLightOffset > 0.dp) Spacer(Modifier.width(trafficLightOffset))
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                titlebarContent()
-            }
-        }
+        titlebarContent()
     } else if (OsUtil.isLinux && !Settings.shared.enableSystemWindowFrame) {
         WindowDragHandle(
             isMaximized = UiState.isMaximized,
@@ -330,13 +291,9 @@ fun DesktopWindowScope.CustomTitleBar(
 @Composable
 fun DesktopWindowScope.TopBarWithPlayer(
     colorScheme: ColorScheme,
-    searchText: String,
-    onSearchChange: (String) -> Unit,
-    onSearchFocusChange: (Boolean) -> Unit,
     onMaximized: () -> Unit,
     toggleWindowFullscreen: () -> Unit,
     showSearchInTopBar: Boolean = true,
-    onRefresh: (() -> Unit)? = null,
     canGoBack: Boolean,
     canGoForward: Boolean,
     onBack: () -> Unit,
@@ -349,10 +306,6 @@ fun DesktopWindowScope.TopBarWithPlayer(
     val swapControls = PlayerState.swapPlayerControls
     val isListenTogetherGuest = ListenTogetherState.isListenTogetherGuest()
     val isMacOS = OsUtil.isMac
-    var showAccountPanel by remember { mutableStateOf(false) }
-    val navItems: @Composable () -> Unit = {
-        TopBarRefreshButton(onRefresh)
-    }
     val backInteractionSource = remember { MutableInteractionSource() }
     val nextInteractionSource = remember { MutableInteractionSource() }
     val playPauseInteractionSource = remember { MutableInteractionSource() }
@@ -372,29 +325,17 @@ fun DesktopWindowScope.TopBarWithPlayer(
             },
         )
     val titlebarContent2: @Composable () -> Unit = {
-        val bgColor = colorScheme.surfaceContainer
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .height(DesktopTitleBarHeight)
-                    .background(bgColor)
-                    .windowInsetsPadding(LocalCaptionBarInsets.current.only(WindowInsetsSides.Right))
-                    .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        TitleBarLayout(
+            background = colorScheme.surfaceContainer,
+            startSpacing = 4.dp,
+            start = {
+                AccountMenuButton()
                 TopBarNavigationButtons(
                     canGoBack = canGoBack,
                     canGoForward = canGoForward,
                     onBack = onBack,
                     onForward = onForward,
                 )
-                navItems()
                 DevtoolsButton(colorScheme)
                 if (showSearchInTopBar) {
                     IconButton(
@@ -404,14 +345,15 @@ fun DesktopWindowScope.TopBarWithPlayer(
                         Icon(
                             MetrolistIcons.Default.Search,
                             contentDescription = stringResource(Res.string.search),
+                            tint = colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-            }
-
-            if (currentTrack != null) {
+            },
+            center = {
+                if (currentTrack == null) return@TitleBarLayout
                 Row(
-                    modifier = Modifier.weight(2f),
+                    modifier = Modifier.fillMaxSize(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -422,7 +364,7 @@ fun DesktopWindowScope.TopBarWithPlayer(
                             Row(
                                 modifier = Modifier.width(if (isWindowTight) 128.dp else 280.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
+                                horizontalArrangement = Arrangement.Absolute.Center,
                             ) {
                                 if (!isWindowTight) {
                                     IconButton(
@@ -590,7 +532,7 @@ fun DesktopWindowScope.TopBarWithPlayer(
                                                         .songThumbSize(
                                                             currentTrack,
                                                             32.dp,
-                                                        ).clip(RoundedCornerShape(uiEnhanced(4.dp, 8.dp)))
+                                                        ).clip(RoundedCornerShape(8.dp))
                                                         .clickable(role = Role.Button, onClick = PlayerState::enterExpanded)
                                                         .semantics { contentDescription = expandLabel },
                                             ) {
@@ -621,7 +563,7 @@ fun DesktopWindowScope.TopBarWithPlayer(
                                                     ),
                                             )
                                             Text(
-                                                currentTrack.artists.joinToString { it.displayName },
+                                                currentTrack.artists.displayNames(),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -740,40 +682,18 @@ fun DesktopWindowScope.TopBarWithPlayer(
                         }
                     }
                 }
-            } else {
-                Spacer(Modifier.weight(2f))
-            }
-
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            },
+            end = {
                 if (!UiState.showSettings) {
                     PlaylistImportProgressIndicator()
                 }
                 ExpressiveDownloadIndicatorPill(colorScheme)
-                AccountMenuButton(
-                    showAccountMenu = showAccountPanel,
-                    onToggleAccountMenu = { showAccountPanel = !showAccountPanel },
-                    onDismissAccountMenu = { showAccountPanel = false },
-                    colorScheme = colorScheme,
-                )
-            }
-        }
+            },
+        )
     }
 
     if (isMacOS && !Settings.shared.enableSystemWindowFrame) {
-        val trafficLightOffset = if (UiState.isNativeFullscreen) 0.dp else 78.dp
-        Row(
-            modifier = Modifier.fillMaxWidth().height(DesktopTitleBarHeight).background(colorScheme.surfaceContainer),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (trafficLightOffset > 0.dp) Spacer(Modifier.width(trafficLightOffset))
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                titlebarContent2()
-            }
-        }
+        titlebarContent2()
     } else if (OsUtil.isLinux) {
         WindowDragHandle(
             isMaximized = UiState.isMaximized,
@@ -787,16 +707,83 @@ fun DesktopWindowScope.TopBarWithPlayer(
     }
 }
 
+/**
+ * Lays out the title bar so [center] sits in the middle of the whole window, not of the space left
+ * beside the window buttons. The center moves aside only when [start] or [end] would overlap it.
+ */
 @Composable
-fun TopBarRefreshButton(onRefresh: (() -> Unit)?) {
-    if (onRefresh == null) return
-    IconButton(onClick = onRefresh, modifier = Modifier.size(40.dp), shapes = IconButtonDefaults.shapes()) {
-        Icon(
-            MetrolistIcons.Outlined.Refresh,
-            contentDescription = stringResource(Res.string.refresh),
-            modifier = Modifier.size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+private fun TitleBarLayout(
+    background: Color,
+    start: @Composable RowScope.() -> Unit,
+    center: @Composable () -> Unit,
+    end: @Composable RowScope.() -> Unit,
+    startSpacing: Dp = 0.dp,
+) {
+    val captionInsets = LocalCaptionBarInsets.current
+    val trafficLightInset =
+        if (OsUtil.isMac && !Settings.shared.enableSystemWindowFrame && !UiState.isNativeFullscreen) 78.dp else 0.dp
+    // The title bar draws its own background, so provide the content color a Material surface would.
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Layout(
+            contents =
+                listOf(
+                    {
+                        Row(
+                            modifier = Modifier.fillMaxHeight(),
+                            horizontalArrangement = Arrangement.spacedBy(startSpacing),
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = start,
+                        )
+                    },
+                    { Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) { center() } },
+                    {
+                        Row(
+                            modifier = Modifier.fillMaxHeight(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = end,
+                        )
+                    },
+                ),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .height(DesktopTitleBarHeight)
+                    .background(background),
+        ) { (startMeasurables, centerMeasurables, endMeasurables), constraints ->
+            val width = constraints.maxWidth
+            val height = constraints.maxHeight
+            val edgePadding = 8.dp.roundToPx()
+            val leftInset = trafficLightInset.roundToPx() + edgePadding
+            val rightInset = captionInsets.getRight(this, layoutDirection) + edgePadding
+            val usableWidth = (width - leftInset - rightInset).coerceAtLeast(0)
+            // The start buttons cannot shrink, so in a narrow window the center gives up space to them. The end
+            // group keeps up to a quarter of the width and also gets whatever the center leaves unused.
+            val startPlaceable =
+                startMeasurables.first().measure(Constraints(maxWidth = usableWidth / 2, minHeight = height, maxHeight = height))
+            val endReserve = endMeasurables.first().maxIntrinsicWidth(height).coerceAtMost(usableWidth / 4)
+            val centerMaxWidth = (usableWidth - startPlaceable.width - endReserve).coerceAtMost(usableWidth / 2)
+            val centerPlaceable =
+                centerMeasurables.first().measure(Constraints(maxWidth = centerMaxWidth, minHeight = height, maxHeight = height))
+            val endMaxWidth = usableWidth - startPlaceable.width - centerPlaceable.width
+            val endPlaceable =
+                endMeasurables.first().measure(Constraints(maxWidth = endMaxWidth, minHeight = height, maxHeight = height))
+            // Window insets are physical, so place in physical coordinates and swap the groups for RTL.
+            val isRtl = layoutDirection == LayoutDirection.Rtl
+            val leftPlaceable = if (isRtl) endPlaceable else startPlaceable
+            val rightPlaceable = if (isRtl) startPlaceable else endPlaceable
+            val leftEdge = leftInset + leftPlaceable.width
+            val rightEdge = width - rightInset - rightPlaceable.width
+            val centerX =
+                ((width - centerPlaceable.width) / 2)
+                    .coerceAtMost(rightEdge - centerPlaceable.width)
+                    .coerceAtLeast(leftEdge)
+
+            layout(width, height) {
+                leftPlaceable.place(leftInset, 0)
+                rightPlaceable.place(rightEdge, 0)
+                centerPlaceable.place(centerX, 0)
+            }
+        }
     }
 }
 
@@ -819,6 +806,15 @@ private fun TopBarNavigationButtons(
         enabled = canGoForward,
         onClick = onForward,
     )
+    val route = LocalNavigator.current.state.currentRoute
+    val refresh = LayoutUtils.refreshAction(route)
+    TopBarNavigationButton(
+        icon = MetrolistIcons.Outlined.Refresh,
+        contentDescription = stringResource(Res.string.refresh),
+        enabled = refresh != null,
+        isLoading = refresh != null && LayoutUtils.isPageLoading(route),
+        onClick = { refresh?.invoke() },
+    )
 }
 
 @Composable
@@ -827,6 +823,7 @@ private fun TopBarNavigationButton(
     contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    isLoading: Boolean = false,
 ) {
     IconButton(
         onClick = onClick,
@@ -834,6 +831,13 @@ private fun TopBarNavigationButton(
         modifier = Modifier.size(40.dp),
         shapes = IconButtonDefaults.shapes(),
     ) {
+        if (isLoading) {
+            LoadingIndicator(
+                modifier = Modifier.size(24.dp).semantics { this.contentDescription = contentDescription },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            return@IconButton
+        }
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
@@ -871,16 +875,13 @@ private fun DevtoolsButton(colorScheme: ColorScheme) {
 }
 
 @Composable
-private fun AccountMenuButton(
-    showAccountMenu: Boolean,
-    onToggleAccountMenu: () -> Unit,
-    onDismissAccountMenu: () -> Unit,
-    colorScheme: ColorScheme,
-) {
+private fun AccountMenuButton() {
+    var showAccountMenu by remember { mutableStateOf(false) }
+    val description = stringResource(Res.string.cd_account_menu)
     Box {
         IconButton(
-            onClick = onToggleAccountMenu,
-            modifier = Modifier.size(40.dp).navigationPopupSource(),
+            onClick = { showAccountMenu = !showAccountMenu },
+            modifier = Modifier.size(40.dp).navigationPopupSource().semantics { contentDescription = description },
             shapes = IconButtonDefaults.shapes(),
         ) {
             val profilePicUrl = AuthState.profilePicUrl
@@ -892,16 +893,14 @@ private fun AccountMenuButton(
             } else {
                 Icon(
                     MetrolistIcons.Outlined.AccountCircle,
-                    contentDescription = stringResource(Res.string.cd_account_menu),
+                    contentDescription = null,
                     modifier = Modifier.size(24.dp),
-                    tint = if (showAccountMenu) colorScheme.primary else colorScheme.onSurfaceVariant,
+                    tint = with(MaterialTheme.colorScheme) { if (showAccountMenu) primary else onSurfaceVariant },
                 )
             }
         }
         if (showAccountMenu) {
-            AccountMenu(
-                onDismiss = onDismissAccountMenu,
-            )
+            AccountMenu(onDismiss = { showAccountMenu = false })
         }
     }
 }
@@ -957,14 +956,15 @@ fun M3ExpressiveSearchBar(
         onDispose { UiState.isInlineSearchAvailable = false }
     }
 
-    LaunchedEffect(UiState.focusInlineSearchTrigger) {
-        if (UiState.focusInlineSearchTrigger > 0) {
-            if (isSearchFocused) {
-                isSearchFocused = false
-                requestBackgroundFocus()
-            } else {
-                focusRequester.requestFocus()
-            }
+    val searchTrigger = UiState.focusInlineSearchTrigger
+    val initialSearchTrigger = remember { searchTrigger }
+    LaunchedEffect(searchTrigger) {
+        if (searchTrigger == initialSearchTrigger) return@LaunchedEffect
+        if (isSearchFocused && textFieldState.text.isEmpty()) {
+            isSearchFocused = false
+            requestBackgroundFocus()
+        } else if (isSearchFocused || focusRequester.requestFocus()) {
+            textFieldState.edit { selectAll() }
         }
     }
 
@@ -980,7 +980,8 @@ fun M3ExpressiveSearchBar(
     LaunchedEffect(searchText, submittedQuery) {
         selectedIndex = -1
         if (searchText == submittedQuery) return@LaunchedEffect
-        SearchState.onQueryChange(searchText)
+        // A query the search already has, such as the title found for a pasted link, must stay submitted.
+        if (searchText != SearchState.currentSearchQuery) SearchState.onQueryChange(searchText)
         if (searchText.isEmpty()) SearchState.reset()
     }
 
@@ -996,25 +997,11 @@ fun M3ExpressiveSearchBar(
         targetValue = if (isSearchFocused) searchWidth + 36.dp else searchWidth,
         animationSpec = spring(dampingRatio = 0.75f, stiffness = 350f),
     )
-    val containerColor by animateColorAsState(
-        targetValue = if (isSearchFocused) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
-    )
-    val borderColor by animateColorAsState(
-        targetValue =
-            if (isSearchFocused) {
-                colorScheme.outlineVariant.copy(
-                    alpha = 0.5f,
-                )
-            } else {
-                colorScheme.outlineVariant.copy(alpha = 0.25f)
-            },
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 400f),
-    )
 
     val shortcutBadgeText = if (OsUtil.isMac) "⌘K" else "Ctrl+K"
 
     val searchMusicDesc = stringResource(Res.string.search_music)
+    val searchBarColors = SearchBarDefaults.colors(containerColor = colorScheme.surfaceContainerHigh)
 
     Box(
         modifier =
@@ -1029,156 +1016,164 @@ fun M3ExpressiveSearchBar(
                 },
         contentAlignment = Alignment.Center,
     ) {
-        BasicTextField(
-            state = textFieldState,
-            enabled = !PlayerState.isExpanded,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colorScheme.onSurface),
-            modifier =
-                Modifier
-                    .focusRequester(focusRequester)
-                    .fillMaxWidth()
-                    .height(36.dp)
-                    .semantics { contentDescription = searchMusicDesc }
-                    .background(containerColor, CircleShape)
-                    .border(BorderStroke(1.dp, borderColor), CircleShape)
-                    .onFocusChanged {
-                        if (Settings.shared.floatingSearch && it.isFocused) {
-                            // clearFocus() during dismissal can refocus this field before the overlay closes.
-                            if (!UiState.showFloatingSearch) {
-                                UiState.showFloatingSearch = true
-                            }
-                            requestBackgroundFocus()
+        Surface(
+            shape = SearchBarDefaults.inputFieldShape,
+            color = searchBarColors.containerColor,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            BasicTextField(
+                state = textFieldState,
+                enabled = !PlayerState.isExpanded,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colorScheme.onSurface),
+                lineLimits = TextFieldLineLimits.SingleLine,
+                cursorBrush = SolidColor(colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                onKeyboardAction = {
+                    val targetQuery =
+                        if (searchText.isEmpty() && selectedIndex in SearchState.searchHistory.indices) {
+                            SearchState.searchHistory[selectedIndex]
                         } else {
-                            isSearchFocused = it.isFocused
-                            onSearchFocusChange(it.isFocused)
-                            UiState.isSearchFocused = it.isFocused
+                            textFieldState.text.toString()
                         }
-                    }.onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown) {
-                            val history = SearchState.searchHistory
-                            when (event.key) {
-                                Key.DirectionDown -> {
-                                    if (isSearchFocused && searchText.isEmpty() && history.isNotEmpty()) {
-                                        selectedIndex = (selectedIndex + 1).coerceAtMost(history.size - 1)
-                                        true
-                                    } else {
-                                        false
-                                    }
+                    submitSearch(targetQuery)
+                },
+                modifier =
+                    Modifier
+                        .focusRequester(focusRequester)
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .semantics { contentDescription = searchMusicDesc }
+                        .onFocusChanged {
+                            if (Settings.shared.floatingSearch && it.isFocused) {
+                                // clearFocus() during dismissal can refocus this field before the overlay closes.
+                                if (!UiState.showFloatingSearch) {
+                                    UiState.showFloatingSearch = true
                                 }
-
-                                Key.DirectionUp -> {
-                                    if (isSearchFocused && searchText.isEmpty() && history.isNotEmpty()) {
-                                        selectedIndex = (selectedIndex - 1).coerceAtLeast(-1)
-                                        true
-                                    } else {
-                                        false
+                                requestBackgroundFocus()
+                            } else {
+                                isSearchFocused = it.isFocused
+                                onSearchFocusChange(it.isFocused)
+                                UiState.isSearchFocused = it.isFocused
+                            }
+                        }.onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) {
+                                val history = SearchState.searchHistory
+                                when (event.key) {
+                                    Key.DirectionDown -> {
+                                        if (isSearchFocused && searchText.isEmpty() && history.isNotEmpty()) {
+                                            selectedIndex = (selectedIndex + 1).coerceAtMost(history.size - 1)
+                                            true
+                                        } else {
+                                            false
+                                        }
                                     }
-                                }
 
-                                Key.Delete -> {
-                                    if (isSearchFocused && searchText.isEmpty() && selectedIndex in history.indices) {
-                                        SearchState.removeSearchQuery(history[selectedIndex])
-                                        selectedIndex = (selectedIndex - 1).coerceAtLeast(-1)
-                                        true
-                                    } else {
-                                        false
+                                    Key.DirectionUp -> {
+                                        if (isSearchFocused && searchText.isEmpty() && history.isNotEmpty()) {
+                                            selectedIndex = (selectedIndex - 1).coerceAtLeast(-1)
+                                            true
+                                        } else {
+                                            false
+                                        }
                                     }
-                                }
 
-                                Key.Enter -> {
-                                    if (isSearchFocused) {
+                                    Key.Delete -> {
+                                        if (isSearchFocused && searchText.isEmpty() && selectedIndex in history.indices) {
+                                            SearchState.removeSearchQuery(history[selectedIndex])
+                                            selectedIndex = (selectedIndex - 1).coerceAtLeast(-1)
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+
+                                    Key.Enter -> {
                                         val targetQuery =
-                                            if (searchText.isEmpty() &&
-                                                selectedIndex in history.indices
-                                            ) {
+                                            if (searchText.isEmpty() && selectedIndex in history.indices) {
                                                 history[selectedIndex]
                                             } else {
                                                 textFieldState.text.toString()
                                             }
                                         submitSearch(targetQuery)
                                         true
-                                    } else {
+                                    }
+
+                                    Key.Escape -> {
+                                        if (isSearchFocused) {
+                                            isSearchFocused = false
+                                            requestBackgroundFocus()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+
+                                    else -> {
                                         false
                                     }
                                 }
-
-                                Key.Escape -> {
-                                    if (isSearchFocused) {
-                                        isSearchFocused = false
-                                        requestBackgroundFocus()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-
-                                else -> {
-                                    false
-                                }
+                            } else {
+                                false
+                            }
+                        },
+                decorator = { innerTextField ->
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            MetrolistIcons.Default.Search,
+                            contentDescription = stringResource(Res.string.search),
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isSearchFocused) colorScheme.primary else colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (searchText.isEmpty()) {
+                                Text(
+                                    stringResource(Res.string.search_placeholder),
+                                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            innerTextField()
+                        }
+                        if (searchText.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    onSearchChange("")
+                                    SearchState.reset()
+                                },
+                                modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                                shapes = IconButtonDefaults.shapes(),
+                            ) {
+                                Icon(
+                                    MetrolistIcons.Default.Close,
+                                    contentDescription = stringResource(Res.string.clear_search),
+                                    modifier = Modifier.size(16.dp),
+                                    tint = colorScheme.onSurfaceVariant,
+                                )
                             }
                         } else {
-                            false
-                        }
-                    },
-            lineLimits = TextFieldLineLimits.SingleLine,
-            cursorBrush = SolidColor(colorScheme.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            onKeyboardAction = { submitSearch(textFieldState.text.toString()) },
-            decorator = { innerTextField ->
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        MetrolistIcons.Default.Search,
-                        contentDescription = stringResource(Res.string.search),
-                        modifier = Modifier.size(18.dp),
-                        tint = if (isSearchFocused) colorScheme.primary else colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (searchText.isEmpty()) {
-                            Text(
-                                stringResource(Res.string.search_placeholder),
-                                color = colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                        innerTextField()
-                    }
-                    if (searchText.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                onSearchChange("")
-                                SearchState.reset()
-                            },
-                            modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand),
-                            shapes = IconButtonDefaults.shapes(),
-                        ) {
-                            Icon(
-                                MetrolistIcons.Default.Close,
-                                contentDescription = stringResource(Res.string.clear_search),
-                                modifier = Modifier.size(16.dp),
-                                tint = colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
-                            modifier = Modifier.padding(start = 6.dp),
-                        ) {
-                            Text(
-                                text = shortcutBadgeText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, fontSize = 11.sp),
-                                color = colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(start = 6.dp),
+                            ) {
+                                Text(
+                                    text = shortcutBadgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, fontSize = 11.sp),
+                                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         DropdownMenu(
             expanded = !PlayerState.isExpanded && isSearchFocused && SearchState.searchHistory.isNotEmpty() && searchText.isEmpty(),
@@ -1272,19 +1267,11 @@ fun ExpressiveDownloadIndicatorPill(
     modifier: Modifier = Modifier,
 ) {
     val states = LibraryState.downloadStates
-    val progresses = LibraryState.downloadProgress
     val pendingDownloads =
         remember(states) {
             states.filter { it.value == DownloadState.DOWNLOADING || it.value == DownloadState.QUEUED || it.value == DownloadState.FAILED }
         }
-    val pendingDownloadEntries = remember(pendingDownloads) { pendingDownloads.entries.toList() }
     val isVisible = pendingDownloads.isNotEmpty()
-    val summary = downloadQueueSummary(pendingDownloads, progresses, LibraryState.sessionCompletedCount)
-
-    val animatedProgress by animateFloatAsState(
-        targetValue = summary.progress,
-        animationSpec = spring(stiffness = Spring.StiffnessLow),
-    )
 
     var showMenu by remember { mutableStateOf(false) }
 
@@ -1319,6 +1306,13 @@ fun ExpressiveDownloadIndicatorPill(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 ),
     ) {
+        val progresses = LibraryState.downloadProgress
+        val pendingDownloadEntries = remember(pendingDownloads) { pendingDownloads.entries.toList() }
+        val summary = downloadQueueSummary(pendingDownloads, progresses, LibraryState.sessionCompletedCount)
+        val animatedProgress by animateFloatAsState(
+            targetValue = summary.progress,
+            animationSpec = spring(stiffness = Spring.StiffnessLow),
+        )
         Box(modifier = modifier) {
             Surface(
                 onClick = { showMenu = !showMenu },
@@ -1534,7 +1528,6 @@ private fun TopBarPlaybackProgress(color: Color) {
         drawRect(color.copy(alpha = 0.2f))
         drawRect(
             color,
-            topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) size.width * (1f - progress) else 0f, 0f),
             size = Size(size.width * progress, size.height),
         )
     }

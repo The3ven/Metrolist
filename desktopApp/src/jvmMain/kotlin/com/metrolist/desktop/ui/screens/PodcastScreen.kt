@@ -3,7 +3,6 @@ package com.metrolist.desktop.ui.screens
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -21,7 +20,7 @@ import com.metrolist.shared.ui.screens.PodcastContent
 import com.metrolist.shared.utils.ShareUrls
 
 @Composable
-fun PodcastScreen(colorScheme: ColorScheme) {
+fun PodcastScreen() {
     val navigator = LocalNavigator.current
     val page = PodcastState.page
     val podcastMenu = rememberCursorContextMenuState()
@@ -46,13 +45,12 @@ fun PodcastScreen(colorScheme: ColorScheme) {
                 songs.getOrNull(index)?.let { PlayerState.playTrack(it, songs) }
             },
             onToggleEpisodeSaved = PodcastState::toggleEpisodeSaved,
+            onToggleEpisodePlayed = PodcastState::setEpisodePlayed,
             onPlayNext = { PlayerState.playNext(it.toSongItem(page?.podcast?.title)) },
             onAddToQueue = { PlayerState.addToQueue(it.toSongItem(page?.podcast?.title)) },
             onDownload = { DownloadManager.download(it.toSongItem(page?.podcast?.title)) },
             onShare = { AppState.copyToClipboard(ShareUrls.youtubeMusicSong(it.id)) },
             contentPadding = PaddingValues(bottom = 100.dp),
-            currentEpisodeId = PlayerState.currentTrack?.id,
-            isPlaying = PlayerState.isPlaying,
         )
         if (page != null) {
             PodcastContextMenu(

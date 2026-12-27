@@ -49,6 +49,11 @@ internal fun playbackProgressPositionMs(
     reportedPositionMs: Long,
 ): Long = if (isLive) renderedPositionMs.coerceAtLeast(0L) else reportedPositionMs.coerceAtLeast(0L)
 
+internal class PlaybackHeadSample(
+    val frames: Long,
+    val sampledAtMs: Long,
+)
+
 internal class OffloadSleepStallTracker(
     private val timeoutMs: Long = 2_000L,
 ) {
@@ -57,18 +62,15 @@ internal class OffloadSleepStallTracker(
     private var lastProgressAtMs = 0L
     private var lastOutputPosition: Long? = null
 
-    fun onSleepingForOffload(
-        nowMs: Long,
-        outputPosition: Long?,
-    ) {
+    fun onSleepingForOffload(nowMs: Long) {
         if (sleepingForOffload) return
         sleepingForOffload = true
         lastProgressAtMs = nowMs
-        lastOutputPosition = outputPosition
+        lastOutputPosition = null
     }
 
     fun shouldDisableOffload(
-        outputPosition: Long?,
+        sample: PlaybackHeadSample?,
         expectProgress: Boolean,
         nowMs: Long,
     ): Boolean {
@@ -82,12 +84,14 @@ internal class OffloadSleepStallTracker(
             wasExpectingProgress = true
             lastProgressAtMs = nowMs
         }
-        if (outputPosition == null || outputPosition != lastOutputPosition) {
-            lastOutputPosition = outputPosition
-            if (outputPosition != null) lastProgressAtMs = nowMs
+        // The main thread can consume a sample much later than the playback thread captured it.
+        if (sample == null || sample.sampledAtMs < lastProgressAtMs) return false
+        if (sample.frames != lastOutputPosition) {
+            lastOutputPosition = sample.frames
+            lastProgressAtMs = sample.sampledAtMs
             return false
         }
-        if (nowMs - lastProgressAtMs < timeoutMs) return false
+        if (sample.sampledAtMs - lastProgressAtMs < timeoutMs) return false
         reset()
         return true
     }
@@ -107,9 +111,23 @@ internal fun playbackPollIntervalMs(
     playbackSpeed: Float,
     crossfadeEnabled: Boolean,
     crossfadeDurationMs: Long,
+    urgentBackgroundCheck: Boolean = false,
 ): Long {
-    if (fineProgressActive) return 100L
-    if (!crossfadeEnabled || durationMs <= 0L) return 1_000L
-    val untilCrossfadeMs = durationMs - positionMs - crossfadeDurationMs
-    return if (untilCrossfadeMs <= 1_100L * playbackSpeed.coerceAtLeast(1f)) 100L else 1_000L
+    val effectiveSpeed = playbackSpeed.coerceAtLeast(1f)
+    val untilCrossfadeMs =
+        if (crossfadeEnabled && durationMs > 0L) {
+            ((durationMs - positionMs - crossfadeDurationMs) / effectiveSpeed).toLong()
+        } else {
+            Long.MAX_VALUE
+        }
+    if (untilCrossfadeMs <= 1_100L) return 100L
+    if (fineProgressActive) return 250L
+    val baseIntervalMs = if (urgentBackgroundCheck) 1_000L else 5_000L
+    val wakeBeforeCrossfadeMs =
+        if (untilCrossfadeMs < Long.MAX_VALUE) {
+            (untilCrossfadeMs - 1_000L).coerceAtLeast(100L)
+        } else {
+            Long.MAX_VALUE
+        }
+    return minOf(baseIntervalMs, wakeBeforeCrossfadeMs)
 }

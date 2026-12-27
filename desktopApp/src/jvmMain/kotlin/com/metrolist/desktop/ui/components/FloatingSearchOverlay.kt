@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -49,6 +48,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -93,12 +93,16 @@ import com.metrolist.shared.model.EpisodeItem
 import com.metrolist.shared.model.PlaylistItem
 import com.metrolist.shared.model.PodcastItem
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.model.YTItem
 import com.metrolist.shared.model.toSongItem
 import com.metrolist.shared.settings.BlockedContent
+import com.metrolist.shared.ui.components.visibleRecommendations
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.navigation.blockInput
 import com.metrolist.shared.ui.navigation.rememberNavigationMotion
 import com.metrolist.shared.ui.utils.verticalScrollWithDrag
+import com.metrolist.shared.utils.containsNormalized
+import com.metrolist.shared.utils.normalizeForSearch
 import com.metrolist.shared.viewmodels.SearchPresentation
 import com.metrolist.shared.viewmodels.searchPresentation
 import kotlinx.coroutines.flow.drop
@@ -114,11 +118,9 @@ fun FloatingSearchOverlay(
     val density = LocalDensity.current
     val queryState = rememberTextFieldState()
     val query = queryState.text.toString()
-    var selectedIndex by remember { mutableIntStateOf(-1) }
     LaunchedEffect(queryState) {
         snapshotFlow { queryState.text.toString() }.drop(1).collect {
             SearchState.onQueryChange(it)
-            selectedIndex = -1
         }
     }
 
@@ -135,12 +137,13 @@ fun FloatingSearchOverlay(
 
     val historyToDisplay =
         remember(query, items) {
-            if (query.isEmpty()) {
+            val normalizedQuery = query.normalizeForSearch()
+            if (normalizedQuery.isEmpty()) {
                 items.take(5)
             } else {
                 items
                     .filter {
-                        it.contains(query, ignoreCase = true) && it.lowercase() != query.lowercase()
+                        it.containsNormalized(normalizedQuery) && it.normalizeForSearch() != normalizedQuery
                     }.take(3)
             }
         }
@@ -150,7 +153,7 @@ fun FloatingSearchOverlay(
             val remote: List<Pair<String, Boolean>> =
                 if (presentation == SearchPresentation.SUGGESTIONS) {
                     remoteSuggestions
-                        ?.queries
+                        ?.queriesOtherThan(query)
                         .orEmpty()
                         .filterNot { suggestion -> history.any { it.first.equals(suggestion, ignoreCase = true) } }
                         .map { it to false }
@@ -160,9 +163,8 @@ fun FloatingSearchOverlay(
             (history + remote).take(8)
         }
     val recommendedItems =
-        remember(presentation, remoteSuggestions) {
-            if (presentation == SearchPresentation.SUGGESTIONS) remoteSuggestions?.recommendedItems.orEmpty() else emptyList()
-        }
+        if (presentation == SearchPresentation.SUGGESTIONS) remoteSuggestions?.visibleRecommendations().orEmpty() else emptyList()
+    var selectedIndex by remember(query, querySuggestions, recommendedItems) { mutableIntStateOf(-1) }
     val totalItems = querySuggestions.size + recommendedItems.size
     val scrollState = rememberScrollState()
 
@@ -209,6 +211,43 @@ fun FloatingSearchOverlay(
         }
     }
 
+    fun openSuggestion(item: YTItem) {
+        when (item) {
+            is SongItem -> {
+                PlayerState.playTrack(item, listOf(item))
+            }
+
+            is EpisodeItem -> {
+                playEpisodeSuggestion(item)
+            }
+
+            is BrowseItem -> {
+                if (PlayerState.isExpanded) PlayerState.exitExpanded()
+                BrowseState.fetchBrowseData(item.id, item.params, item.title)
+            }
+
+            is PodcastItem -> {
+                if (PlayerState.isExpanded) PlayerState.exitExpanded()
+                BrowseState.fetchBrowseData(item.id, null, item.title)
+            }
+
+            is ArtistItem -> {
+                if (PlayerState.isExpanded) PlayerState.exitExpanded()
+                ArtistState.fetchArtistData(item)
+            }
+
+            is PlaylistItem -> {
+                if (PlayerState.isExpanded) PlayerState.exitExpanded()
+                PlaylistAlbumState.fetchPlaylistData(item.id, item.thumbnail)
+            }
+
+            is AlbumItem -> {
+                if (PlayerState.isExpanded) PlayerState.exitExpanded()
+                PlaylistAlbumState.fetchAlbumData(item.id)
+            }
+        }
+    }
+
     val performSubmitSearch = {
         if (selectedIndex in querySuggestions.indices) {
             val (finalQuery, _) = querySuggestions[selectedIndex]
@@ -219,40 +258,7 @@ fun FloatingSearchOverlay(
             }
         } else if (selectedIndex >= querySuggestions.size && selectedIndex < totalItems) {
             val itemIndex = selectedIndex - querySuggestions.size
-            when (val item = recommendedItems[itemIndex]) {
-                is SongItem -> {
-                    PlayerState.playTrack(item, listOf(item))
-                }
-
-                is EpisodeItem -> {
-                    playEpisodeSuggestion(item)
-                }
-
-                is BrowseItem -> {
-                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                    BrowseState.fetchBrowseData(item.id, item.params, item.title)
-                }
-
-                is PodcastItem -> {
-                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                    BrowseState.fetchBrowseData(item.id, null, item.title)
-                }
-
-                is ArtistItem -> {
-                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                    ArtistState.fetchArtistData(item)
-                }
-
-                is PlaylistItem -> {
-                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                    PlaylistAlbumState.fetchPlaylistData(item.id, item.thumbnail)
-                }
-
-                is AlbumItem -> {
-                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                    PlaylistAlbumState.fetchAlbumData(item.id)
-                }
-            }
+            openSuggestion(recommendedItems[itemIndex])
             animateDismiss()
         } else {
             if (query.isNotBlank()) {
@@ -264,7 +270,7 @@ fun FloatingSearchOverlay(
     }
 
     val scrimSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    val scrimAlpha by transition.animateFloat(transitionSpec = { scrimSpec }, label = "scrimAlpha") { if (it) 0.5f else 0f }
+    val scrimAlphaState = transition.animateFloat(transitionSpec = { scrimSpec }, label = "scrimAlpha") { if (it) 0.5f else 0f }
 
     var queryFocused by remember { mutableStateOf(false) }
     val searchPaneTitle = stringResource(Res.string.search)
@@ -283,7 +289,7 @@ fun FloatingSearchOverlay(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .drawBehind { drawRect(colorScheme.scrim.copy(alpha = scrimAlphaState.value)) }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -360,11 +366,10 @@ fun FloatingSearchOverlay(
                                 false
                             }
                         },
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(28.dp),
                 color = colorScheme.surfaceContainerHigh,
-                shadowElevation = 32.dp,
+                shadowElevation = 6.dp,
                 tonalElevation = 6.dp,
-                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.2f)),
             ) {
                 Column(modifier = Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
                     Row(
@@ -457,7 +462,7 @@ fun FloatingSearchOverlay(
                                         Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 6.dp, vertical = 1.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(bg)
                                             .clickable(role = Role.Button) {
                                                 if (PlayerState.isExpanded) PlayerState.exitExpanded()
@@ -514,44 +519,11 @@ fun FloatingSearchOverlay(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                .clip(RoundedCornerShape(8.dp))
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .background(bg),
                                     ) {
                                         YTListItem(item, colorScheme) {
-                                            when (item) {
-                                                is SongItem -> {
-                                                    PlayerState.playTrack(item, listOf(item))
-                                                }
-
-                                                is EpisodeItem -> {
-                                                    playEpisodeSuggestion(item)
-                                                }
-
-                                                is BrowseItem -> {
-                                                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                                                    BrowseState.fetchBrowseData(item.id, item.params, item.title)
-                                                }
-
-                                                is PodcastItem -> {
-                                                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                                                    BrowseState.fetchBrowseData(item.id, null, item.title)
-                                                }
-
-                                                is ArtistItem -> {
-                                                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                                                    ArtistState.fetchArtistData(item)
-                                                }
-
-                                                is PlaylistItem -> {
-                                                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                                                    PlaylistAlbumState.fetchPlaylistData(item.id, item.thumbnail)
-                                                }
-
-                                                is AlbumItem -> {
-                                                    if (PlayerState.isExpanded) PlayerState.exitExpanded()
-                                                    PlaylistAlbumState.fetchAlbumData(item.id)
-                                                }
-                                            }
+                                            openSuggestion(item)
                                             animateDismiss()
                                         }
                                     }

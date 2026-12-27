@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -218,7 +219,7 @@ internal fun ArtistPhotoImage(
 ) {
     val context = LocalPlatformContext.current
     val request = remember(url, context) { artistPhotoRequest(context, url) }
-    val painter = rememberAsyncImagePainter(request, contentScale = ContentScale.Crop)
+    val painter = rememberAsyncImagePainter(request, contentScale = ContentScale.Crop, filterQuality = FilterQuality.Medium)
     val state by painter.state.collectAsState()
     Box(modifier) {
         if (state !is AsyncImagePainter.State.Success) {
@@ -524,7 +525,7 @@ private fun ViewerTopBar(
             )
         }
         FilledTonalIconButton(
-            onClick = { runCatching { uriHandler.openUri(photo.url) } },
+            onClick = { val _ = runCatching { uriHandler.openUri(photo.url) } },
             modifier = Modifier.align(Alignment.CenterEnd),
             shapes = IconButtonDefaults.shapes(),
         ) {
@@ -589,6 +590,7 @@ private fun ViewerPhoto(
             contentDescription = contentDescription,
             imageLoader = imageLoader,
             contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.Medium,
             modifier =
                 Modifier
                     .size(width, width / ratio)
@@ -631,7 +633,7 @@ private fun PhotoDetailsSheet(
                             enabled = profileUrl != null,
                             role = Role.Button,
                             onClickLabel = authorLabel,
-                        ) { profileUrl?.let { runCatching { uriHandler.openUri(it) } } },
+                        ) { profileUrl?.let { val _ = runCatching { uriHandler.openUri(it) } } },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(40.dp)) {
@@ -646,6 +648,7 @@ private fun PhotoDetailsSheet(
                                     avatar,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
+                                    filterQuality = FilterQuality.Medium,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -669,7 +672,7 @@ private fun PhotoDetailsSheet(
                 }
                 if (loading) ContainedLoadingIndicator(Modifier.size(24.dp))
                 photo.pageUrl?.let { pageUrl ->
-                    IconButton(onClick = { runCatching { uriHandler.openUri(pageUrl) } }, shapes = IconButtonDefaults.shapes()) {
+                    IconButton(onClick = { val _ = runCatching { uriHandler.openUri(pageUrl) } }, shapes = IconButtonDefaults.shapes()) {
                         Icon(MetrolistIcons.AutoMirrored.Filled.OpenInNew, stringResource(Res.string.artist_photo_view_on_lastfm))
                     }
                 }

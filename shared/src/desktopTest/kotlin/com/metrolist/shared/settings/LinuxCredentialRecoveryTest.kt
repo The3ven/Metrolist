@@ -14,6 +14,7 @@ import com.metrolist.shared.auth.resolveDelegatedSessionSafely
 import com.metrolist.shared.constants.DelegatedSessionDataSyncIdKey
 import com.metrolist.shared.constants.DelegatedSessionIdKey
 import com.metrolist.shared.deviceconnect.AccountIdentity
+import com.metrolist.shared.deviceconnect.DevicePairStore
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.state.GlobalInnerTube
 import com.metrolist.shared.state.GlobalYouTube
@@ -33,6 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.CountDownLatch
@@ -45,7 +47,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import com.russhwolf.settings.Settings as KmpSettings
+import com.russhwolf.settings.Settings as MultiplatformSettings
 
 class LinuxCredentialRecoveryTest {
     @Test
@@ -581,7 +583,7 @@ class LinuxCredentialRecoveryTest {
             val previous = GlobalInnerTube.instance.sessionSnapshot()
             val stored = MapSettings()
             val failing =
-                object : KmpSettings by stored {
+                object : MultiplatformSettings by stored {
                     override fun putString(
                         key: String,
                         value: String,
@@ -831,7 +833,98 @@ class LinuxCredentialRecoveryTest {
                     assertTrue(resolveDelegatedSessionSafely { listOf(personal, brand) })
                     assertFalse(isDelegatedSessionLookupPending())
                     SongLikeState.syncPendingVotes(voteRepo)
+                    assertEquals(0, voteRequests)
+                    voteTube.replaceSession("SAPISID=pending-vote", null, "personal-user", "0", true)
+                    SongLikeState.syncPendingVotes(voteRepo)
                     assertEquals(1, voteRequests)
+
+                    val saved = remoteSong1.copy(libraryRemoveToken = "saved")
+                    val unchanged = remoteSong2.copy(libraryRemoveToken = "unchanged")
+                    SongLikeState.replaceLikesFromRemote(listOf(saved, unchanged, remoteSong3))
+                    assertTrue(SongLikeState.addLike(localSong))
+                    SongLikeState.replaceLikesLocally(listOf(saved, remoteSong3, unchanged, localSong), orderCustomized = true)
+                    authManager.clearAllCredentials {}.getOrThrow()
+                    assertEquals(setOf(saved.id, unchanged.id, localSong.id), SongLikeState.likedSongIds.value)
+                    SongLikeState.moveLike(unchanged.id, saved.id)
+                    authManager.saveCredentials("SAPISID=returning", "", "", accountInfo, "0")
+                    assertTrue(resolveDelegatedSessionSafely { listOf(personal, brand) })
+                    SongLikeState.replaceLikesFromRemote(listOf(saved, unchanged, remoteSong3))
+                    assertEquals(
+                        listOf(unchanged.id, remoteSong3.id, saved.id, localSong.id),
+                        SongLikeState.likedSongs.value.map(SongItem::id),
+                    )
+
+                    authManager.clearAllCredentials {}.getOrThrow()
+                    SongLikeState.refreshFromSettings()
+                    assertTrue(SongLikeState.removeLike(saved.id))
+                    assertTrue(SongLikeState.addLike(remoteSong3))
+                    SongLikeState.syncPendingVotes(voteRepo)
+                    assertEquals(1, voteRequests)
+
+                    authManager.saveCredentials("SAPISID=returning", "", "", accountInfo, "0")
+                    assertTrue(resolveDelegatedSessionSafely { listOf(personal, brand) })
+                    voteTube.replaceSession("SAPISID=returning", null, "personal-user", "0", true)
+                    SongLikeState.syncPendingVotes(voteRepo)
+                    assertEquals(3, voteRequests)
+                    assertEquals(
+                        mapOf(saved.id to "INDIFFERENT", remoteSong3.id to "LIKE"),
+                        Json.decodeFromString<Map<String, String>>(Settings.shared.pendingSongVotesJson),
+                    )
+                    assertEquals(setOf(unchanged.id, remoteSong3.id, localSong.id), SongLikeState.likedSongIds.value)
+
+                    authManager.clearAllCredentials {}.getOrThrow()
+                    val finishImport = SongLikeState.captureLikeImporter()
+                    assertTrue(SongLikeState.removeLike(unchanged.id))
+                    assertTrue(SongLikeState.addLike(saved))
+                    assertTrue(
+                        authManager.validateAndSaveCredentials(
+                            cookie = "SAPISID=other",
+                            visitorData = "",
+                            dataSyncId = "",
+                            authUser = "0",
+                            fetchAccountInfo = { accountInfo },
+                            fetchAccounts = { listOf(unselectedPersonal, selectedBrand) },
+                        ),
+                    )
+                    finishImport(listOf(remoteSong3))
+                    voteTube.replaceSession("SAPISID=other", null, "brand-page", "0", true, "brand-page")
+                    SongLikeState.syncPendingVotes(voteRepo)
+                    assertEquals(3, voteRequests)
+                    assertEquals(setOf(localSong.id), SongLikeState.likedSongIds.value)
+                    assertEquals("{}", Settings.shared.pendingSongVotesJson)
+
+                    // Sign out before discovery, then finish a backup import after the same login is verified.
+                    Settings.replaceSharedForTest(Settings(MapSettings()))
+                    resetDelegatedSessionLookup()
+                    SongLikeState.refreshFromSettings()
+                    val finishGuestImport = SongLikeState.captureLikeImporter()
+                    authManager.saveCredentials("SAPISID=discovering", "", "", accountInfo, "0")
+                    SongLikeState.refreshFromSettings()
+                    SongLikeState.activateCurrentAccount()
+                    assertTrue(SongLikeState.addLike(saved))
+                    assertTrue(SongLikeState.addLike(localSong))
+                    val finishDiscoveryImport = SongLikeState.captureLikeImporter()
+                    authManager.clearAllCredentials {}.getOrThrow()
+                    val offlineAccount = Settings.shared.likedSongsOrderAccount
+                    SongLikeState.moveLike(saved.id, localSong.id)
+                    authManager.saveCredentials("SAPISID=discovering", "", "", accountInfo, "0")
+                    assertTrue(resolveDelegatedSessionSafely { listOf(personal, brand) })
+                    val migratedOrders = Json.decodeFromString<Map<String, List<String>>>(Settings.shared.likedSongsCustomOrdersJson)
+                    assertEquals(listOf(saved.id, localSong.id), migratedOrders["personal-user|0"])
+                    assertFalse(offlineAccount in migratedOrders)
+                    finishDiscoveryImport(listOf(remoteSong2))
+                    finishGuestImport(listOf(remoteSong3))
+                    assertEquals(setOf(saved.id, localSong.id, remoteSong2.id, remoteSong3.id), SongLikeState.likedSongIds.value)
+                    assertEquals(
+                        mapOf(saved.id to "LIKE", remoteSong2.id to "LIKE", remoteSong3.id to "LIKE"),
+                        Json.decodeFromString<Map<String, String>>(Settings.shared.pendingSongVotesJson),
+                    )
+
+                    val finishSignedInImport = SongLikeState.captureLikeImporter()
+                    authManager.clearAllCredentials {}.getOrThrow()
+                    finishSignedInImport(listOf(unchanged))
+                    assertTrue(SongLikeState.isLiked(unchanged.id))
+                    assertEquals("LIKE", Json.decodeFromString<Map<String, String>>(Settings.shared.pendingSongVotesJson)[unchanged.id])
                 } finally {
                     voteClient.close()
                 }
@@ -862,7 +955,7 @@ class LinuxCredentialRecoveryTest {
                     var ordersWrites = 0
                     var failEnabled = true
                     val flaky =
-                        object : KmpSettings by stored {
+                        object : MultiplatformSettings by stored {
                             override fun putString(
                                 key: String,
                                 value: String,
@@ -925,7 +1018,7 @@ class LinuxCredentialRecoveryTest {
                     val stored = MapSettings()
                     var failSongsWrite = true
                     val flaky =
-                        object : KmpSettings by stored {
+                        object : MultiplatformSettings by stored {
                             override fun putString(
                                 key: String,
                                 value: String,
@@ -965,7 +1058,8 @@ class LinuxCredentialRecoveryTest {
 
                     failSongsWrite = false
                     requestDelegatedSessionResolution()
-                    withTimeout(2_000L) {
+                    // A lookup already in flight can hold the resolver for its 2.5 s account timeout before this request reruns.
+                    withTimeout(10_000L) {
                         while (GlobalInnerTube.instance.sessionSnapshot().dataSyncId != "personal-user" ||
                             Settings.shared.likedSongsOrderAccount != "personal-user|0"
                         ) {
@@ -984,7 +1078,7 @@ class LinuxCredentialRecoveryTest {
                     val stored = MapSettings()
                     var failAssociationWrite = true
                     val flaky =
-                        object : KmpSettings by stored {
+                        object : MultiplatformSettings by stored {
                             override fun putString(
                                 key: String,
                                 value: String,
@@ -1104,10 +1198,146 @@ class LinuxCredentialRecoveryTest {
             }
         }
 
+    @Test
+    fun accountIdentityRemainsUnresolvedWhileCredentialsArePending() {
+        val root = createTempDirectory("metrolist-pending-account-identity").toFile()
+        try {
+            val service =
+                Service().apply {
+                    failure = "locked"
+                    payload = "innerTubeCookie=SAPISID=stored\ndataSyncId=personal-user\n"
+                }
+            val store = service.store(File(root, "secrets.properties"))
+            val backing = DesktopFileSettings(File(root, "settings.properties"), migratedProperties(), store)
+            val settings = Settings(backing)
+            Settings.replaceSharedForTest(settings)
+
+            assertTrue(settings.credentialsPending)
+            val pendingIdentity = AccountIdentity.snapshot()
+            assertFalse(pendingIdentity.resolved)
+            assertFalse(pendingIdentity.anonymous)
+
+            val pairStore = DevicePairStore(settings)
+            assertFailsWith<IllegalArgumentException> {
+                pairStore.save(
+                    peerDeviceId = "peer-pending",
+                    peerDeviceName = "Phone",
+                    peerModel = "Pixel",
+                    identity = pendingIdentity,
+                    secret = ByteArray(32) { 1 },
+                )
+            }
+
+            service.failure = null
+            assertEquals(true, backing.recoverSecrets(settings::finishPendingSecretMigrations))
+            settings.refreshStoredValues()
+
+            assertFalse(settings.credentialsPending)
+            val recoveredIdentity = AccountIdentity.snapshot()
+            assertTrue(recoveredIdentity.resolved)
+            assertFalse(recoveredIdentity.anonymous)
+            assertEquals(AccountIdentity.accountFingerprint("personal-user"), recoveredIdentity.fingerprint)
+        } finally {
+            Settings.replaceSharedForTest(null)
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fallbackCredentialsDeferPairingAndPreserveKeyringGrantsUntilRecovery() {
+        val root = createTempDirectory("metrolist-pending-fallback-grants").toFile()
+        try {
+            val seedSettings = Settings(MapSettings())
+            seedSettings.innerTubeCookie = "SAPISID=stored"
+            seedSettings.dataSyncId = "personal-user"
+            Settings.replaceSharedForTest(seedSettings)
+            val storedIdentity = AccountIdentity.snapshot()
+            DevicePairStore(seedSettings).save(
+                peerDeviceId = "peer-existing",
+                peerDeviceName = "Existing Phone",
+                peerModel = "Pixel",
+                identity = storedIdentity,
+                secret = ByteArray(32) { 7 },
+            )
+            val storedPairsJson = seedSettings.deviceConnectPairedDevices
+            val keyringPayload =
+                Properties().apply {
+                    setProperty("innerTubeCookie", "SAPISID=stored")
+                    setProperty("dataSyncId", "personal-user")
+                    setProperty("deviceConnectPairedDevices", storedPairsJson)
+                }
+            val payloadOut = ByteArrayOutputStream()
+            keyringPayload.store(payloadOut, null)
+
+            val secretsFile =
+                File(root, "secrets.properties").apply {
+                    writeText("innerTubeCookie=SAPISID=stored\ndataSyncId=personal-user\n")
+                }
+            val service =
+                Service().apply {
+                    failure = "locked"
+                    payload = payloadOut.toString(Charsets.UTF_8)
+                }
+            val store = service.store(secretsFile)
+            val backing = DesktopFileSettings(File(root, "settings.properties"), migratedProperties(), store)
+            val settings = Settings(backing)
+            Settings.replaceSharedForTest(settings)
+
+            assertTrue(settings.credentialsPending)
+            val pendingIdentity = AccountIdentity.snapshot()
+            assertFalse(pendingIdentity.resolved)
+            assertFalse(pendingIdentity.anonymous)
+
+            val pairStore = DevicePairStore(settings)
+            assertFailsWith<IllegalArgumentException> {
+                pairStore.save(
+                    peerDeviceId = "peer-while-pending",
+                    peerDeviceName = "Phone",
+                    peerModel = "Pixel",
+                    identity = pendingIdentity,
+                    secret = ByteArray(32) { 2 },
+                )
+            }
+            assertFailsWith<IllegalStateException> {
+                pairStore.save(
+                    peerDeviceId = "peer-while-pending",
+                    peerDeviceName = "Phone",
+                    peerModel = "Pixel",
+                    identity = storedIdentity,
+                    secret = ByteArray(32) { 2 },
+                )
+            }
+
+            service.failure = null
+            assertEquals(true, backing.recoverSecrets(settings::finishPendingSecretMigrations))
+            settings.refreshStoredValues()
+
+            assertFalse(settings.credentialsPending)
+            val recoveredIdentity = AccountIdentity.snapshot()
+            assertTrue(recoveredIdentity.resolved)
+            assertEquals(listOf("peer-existing"), pairStore.pairsFor(recoveredIdentity).map { it.peerDeviceId })
+
+            pairStore.save(
+                peerDeviceId = "peer-after-recovery",
+                peerDeviceName = "Tablet",
+                peerModel = "Pixel Tablet",
+                identity = recoveredIdentity,
+                secret = ByteArray(32) { 3 },
+            )
+            assertEquals(
+                setOf("peer-existing", "peer-after-recovery"),
+                pairStore.pairsFor(recoveredIdentity).map { it.peerDeviceId }.toSet(),
+            )
+        } finally {
+            Settings.replaceSharedForTest(null)
+            root.deleteRecursively()
+        }
+    }
+
     private fun migratedProperties() =
         Properties().apply {
             setProperty("desktopLegacySecretCleanupV2", "true")
             setProperty("desktopLegacyPreferencesMigrated", "true")
-            setProperty("desktopAutoCacheDefaultDisabledV1", "true")
+            setProperty("desktopAutoCacheDefaultEnabledV1", "true")
         }
 }

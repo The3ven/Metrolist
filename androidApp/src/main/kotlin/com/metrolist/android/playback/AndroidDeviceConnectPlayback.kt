@@ -1,6 +1,7 @@
 package com.metrolist.android.playback
 
 import android.os.SystemClock
+import androidx.media3.common.Player
 import com.metrolist.android.deviceconnect.AndroidDeviceConnect
 import com.metrolist.android.deviceconnect.canUseDeviceConnectTrack
 import com.metrolist.android.deviceconnect.requiresDeviceConnectTrackReload
@@ -15,11 +16,13 @@ import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.playback_unable_to_play_queued_track
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.isVideoSong
+import com.metrolist.shared.model.playlistOccurrenceIdentity
 import com.metrolist.shared.playback.MusicQueueSnapshot
 import com.metrolist.shared.playback.PlaybackSeekSource
 import com.metrolist.shared.scrobble.ScrobbleManager
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.Logger
+import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import com.metrolist.shared.youtube.playback.PlaybackResource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +32,17 @@ import java.io.IOException
 import kotlin.math.abs
 
 internal fun shouldClearPersistedPlaybackForAppliedQueue(queue: MusicQueueSnapshot): Boolean = queue.displayedItems.isEmpty()
+
+// Device Connect omits transient playlist ids, so compare the ordered occurrences instead.
+private fun MusicQueueSnapshot.hasSameMixingOrder(other: MusicQueueSnapshot): Boolean =
+    isShuffled == other.isShuffled && originalIndices == other.originalIndices &&
+        displayedItems.size == other.displayedItems.size &&
+        displayedItems.indices.all {
+            val before = displayedItems[it]
+            val after = other.displayedItems[it]
+            before.id == after.id && before.queueSourceTitle == after.queueSourceTitle &&
+                before.playlistOccurrenceIdentity() == after.playlistOccurrenceIdentity()
+        }
 
 internal fun shouldClearPersistedPlaybackForControllerState(
     previous: DcLocalPlaybackState?,
@@ -75,6 +89,10 @@ internal class AndroidDeviceConnectPlayback(
             @Volatile private var pendingExplicitRadioRequest = false
             private var explicitRadioBootstrapPending = false
 
+            override fun onRemoteSelection() {
+                PlaybackSelections.select()
+            }
+
             override fun onExplicitRadioRequest() {
                 pendingExplicitRadioRequest = true
             }
@@ -89,7 +107,14 @@ internal class AndroidDeviceConnectPlayback(
                         queue = player.queueSnapshots.value,
                         title = queue.queueTitle.value,
                         repeatMode = repeatMode.value.toDeviceConnectRepeatMode(),
-                        playing = player.wantsPlayback,
+                        // ExoPlayer keeps playWhenReady after the last song, which would stop this device from following others.
+                        // In a session the target decides what follows the ended song.
+                        playing =
+                            player.wantsPlayback &&
+                                (
+                                    AndroidDeviceConnect.manager.remote.isActive ||
+                                        player.playbackStateFlow.value != Player.STATE_ENDED
+                                ),
                         positionMs = player.getRealtimePositionMs(),
                         durationMs = player.duration.value,
                         speed = player.playbackSpeed(),
@@ -104,6 +129,10 @@ internal class AndroidDeviceConnectPlayback(
                         finite = queue.isFiniteQueue,
                         explicitRadioQueue = queue.explicitRadioQueue,
                         recommendationsLocked = queue.recommendationsLocked,
+                        canExtendQueue =
+                            !queue.isFiniteQueue && !queue.recommendationsLocked && Settings.shared.autoLoadMore &&
+                                repeatMode.value == Player.REPEAT_MODE_OFF && PlaybackNetworkStateStore.current.connected &&
+                                player.currentSong.value != null,
                         scrobbleSession = scrobbleManager.session(),
                     )
                 }
@@ -153,7 +182,10 @@ internal class AndroidDeviceConnectPlayback(
                 queue.setTitle(desired.title)
                 queue.applyRemoteRecommendationLock(desired.recommendationsLocked)
                 repeatMode.value = desired.repeatMode.toPlayerRepeatMode()
-                if (trackChanged || previousQueue != desiredQueue) player.restoreQueue(desiredQueue, currentTrackChanged = trackChanged)
+                if (trackChanged || previousQueue != desiredQueue) {
+                    if (player.mixingOrigin != null && !previousQueue.hasSameMixingOrder(desiredQueue)) player.mixingOrigin = null
+                    player.restoreQueue(desiredQueue, currentTrackChanged = trackChanged)
+                }
                 shuffleModeEnabled.value = player.isShuffleEnabled
                 player.setPlaybackSpeed(desired.speed)
                 desired.pitch?.let(player::setPlaybackPitch)
@@ -237,14 +269,20 @@ internal class AndroidDeviceConnectPlayback(
                     }
                 }
 
-            override suspend fun extendQueue(shouldCommit: () -> Boolean): DcLocalPlaybackState? =
+            override suspend fun extendQueue(
+                shouldCommit: () -> Boolean,
+                acceptCandidate: (DcLocalPlaybackState) -> Boolean,
+            ): DcLocalPlaybackState? =
                 withContext(Dispatchers.Main.immediate) {
                     if (playbackReleased || !shouldCommit() || queue.isFiniteQueue ||
                         AndroidDeviceConnect.manager.remote.isFollowing
                     ) {
                         return@withContext null
                     }
-                    queue.extendRadioQueue { !playbackReleased && shouldCommit() }
+                    queue.extendRadioQueue(
+                        shouldCommit = { !playbackReleased && shouldCommit() },
+                        acceptCandidate = { candidate -> acceptCandidate(snapshot().copy(queue = candidate)) },
+                    )
                     if (!playbackReleased && shouldCommit()) snapshot() else null
                 }
 

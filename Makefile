@@ -12,7 +12,7 @@ FLATPAK_REPO_DIR ?= build/flatpak-repo
 .PHONY: help
 help:
 	@echo "Available targets:"
-	@echo "  deps                 Install Java 21 (SDKMAN) and Android SDK"
+	@echo "  deps                 Install Java 25 (SDKMAN) and Android SDK (Linux/macOS)"
 	@echo "  build                Build desktop app"
 	@echo "  build-clean           Clean and build desktop app"
 	@echo "  run                   Run desktop app"
@@ -101,16 +101,16 @@ aur-install:
 
 .PHONY: android-debug android-debug-clean android-release android-release-clean
 android-debug:
-	./gradlew :androidApp:assembleDebug
+	./gradlew :androidApp:assembleStandardDebug
 
 android-debug-clean:
-	./gradlew clean :androidApp:assembleDebug
+	./gradlew clean :androidApp:assembleStandardDebug
 
 android-release:
-	./gradlew :androidApp:assembleRelease
+	./gradlew :androidApp:assembleStandardRelease
 
 android-release-clean:
-	./gradlew clean :androidApp:assembleRelease
+	./gradlew clean :androidApp:assembleStandardRelease
 
 .PHONY: ios-project ios-build ios-ipa ios-sim-run ios-test ios-clean
 ios-project:

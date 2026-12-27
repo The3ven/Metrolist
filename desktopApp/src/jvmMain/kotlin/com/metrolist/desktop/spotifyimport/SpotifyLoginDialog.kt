@@ -28,15 +28,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.metrolist.desktop.auth.WebView2UnavailableException
 import com.metrolist.desktop.auth.readWindowsLoginHelperOutput
 import com.metrolist.desktop.ui.components.WebViewAvailabilityLoading
 import com.metrolist.desktop.ui.components.WebViewUnavailableContent
 import com.metrolist.desktop.ui.components.rememberLinuxWebKitAvailable
-import com.metrolist.desktop.utils.prepareSpotifyWebViewDataDirectory
 import com.metrolist.desktop.web.rememberDesktopBrowser
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.cancel
-import com.metrolist.shared.generated.resources.close
 import com.metrolist.shared.generated.resources.retry
 import com.metrolist.shared.generated.resources.spotify_import_error_sign_in_failed
 import com.metrolist.shared.generated.resources.spotify_login_button
@@ -48,7 +47,7 @@ import com.metrolist.shared.generated.resources.spotify_login_unavailable
 import com.metrolist.shared.generated.resources.spotify_login_waiting
 import com.metrolist.shared.generated.resources.spotify_session_read_failed
 import com.metrolist.shared.generated.resources.spotify_session_sign_in
-import com.metrolist.shared.generated.resources.spotify_webview_not_writable
+import com.metrolist.shared.generated.resources.webview_runtime_unavailable
 import com.metrolist.shared.playlistimport.awaitProviderCredentials
 import com.metrolist.shared.spotifyimport.spotifySessionCookie
 import com.metrolist.shared.utils.OsUtil
@@ -93,24 +92,12 @@ private fun SpotifyWebViewContent(
     onDismissRequest: () -> Unit,
     onSessionCookie: (String) -> Unit,
 ) {
-    val webViewDataDirectory = remember { runCatching { prepareSpotifyWebViewDataDirectory().absolutePath } }
-    if (webViewDataDirectory.isFailure) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(stringResource(Res.string.spotify_webview_not_writable))
-            Text(webViewDataDirectory.exceptionOrNull()?.message.orEmpty(), color = MaterialTheme.colorScheme.error)
-            Button(onClick = onDismissRequest, shapes = ButtonDefaults.shapes()) { Text(stringResource(Res.string.close)) }
-        }
-        return
-    }
-
     val browser =
         rememberDesktopBrowser(
             initialUrl = SPOTIFY_LOGIN_URL,
             userAgent = safariUserAgent(),
-            dataDirectory = webViewDataDirectory.getOrNull()?.let(::File),
+            // The session goes to secure storage, so keep no second copy of it in a browser profile.
+            incognito = true,
         )
     val currentOnSessionCookie by rememberUpdatedState(onSessionCookie)
     var extractionError by remember { mutableStateOf<String?>(null) }
@@ -186,6 +173,7 @@ private fun SpotifyWindowsHelperContent(
     var isRunning by remember { mutableStateOf(false) }
     val loginWaiting = stringResource(Res.string.spotify_login_waiting)
     val loginFailed = stringResource(Res.string.spotify_import_error_sign_in_failed)
+    val webViewUnavailable = stringResource(Res.string.webview_runtime_unavailable)
 
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -207,7 +195,7 @@ private fun SpotifyWindowsHelperContent(
                         try {
                             val result = runSpotifyWindowsHelper()
                             result.onSuccess(onSessionCookie).onFailure {
-                                status = it.message ?: loginFailed
+                                status = if (it is WebView2UnavailableException) webViewUnavailable else it.message ?: loginFailed
                             }
                         } finally {
                             isRunning = false

@@ -53,6 +53,16 @@ object CrashHandler {
         )
     }
 
+    fun launchStorageFull(context: Context) {
+        context.startActivity(
+            Intent(context, CrashActivity::class.java).apply {
+                action = CrashActivity.ACTION_STORAGE_FULL
+                putExtra(EXTRA_FAILED_PROCESS, Process.myPid())
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            },
+        )
+    }
+
     fun logsIntent(context: Context): Intent = Intent(context, CrashActivity::class.java).setAction(ACTION_LOGS)
 
     fun install(context: Context) {
@@ -60,7 +70,7 @@ object CrashHandler {
         Thread.setDefaultUncaughtExceptionHandler(
             FatalCrashHandler(fallback) { thread, throwable ->
                 launch(context, record(context, throwable, thread))
-                Thread({ runCatching { Settings.shared.flush() } }, "CrashSettingsFlush").apply {
+                Thread({ val _ = runCatching { Settings.shared.flush() } }, "CrashSettingsFlush").apply {
                     isDaemon = true
                     start()
                     join(500)
